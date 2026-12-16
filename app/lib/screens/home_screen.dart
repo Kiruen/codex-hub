@@ -37,6 +37,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _newThreadHostId;
   String? _newThreadProjectPath;
   bool _creatingThread = false;
+  CodexThread? _desktopSelectedThread;
 
   @override
   void dispose() {
@@ -59,6 +60,10 @@ class _HomeScreenState extends State<HomeScreen> {
   void _openThread(CodexThread thread) {
     HapticFeedback.selectionClick();
     widget.client.markThreadRead(thread);
+    if (MediaQuery.of(context).size.width >= 860) {
+      setState(() => _desktopSelectedThread = thread);
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => ChatScreen(client: widget.client, thread: thread),
@@ -447,39 +452,85 @@ class _HomeScreenState extends State<HomeScreen> {
                 !widget.client.getThreadMeta(t.hostId, t.id).hidden)
             .toList();
 
+        final isDesktop = MediaQuery.of(context).size.width >= 860;
+        final leftPane = Stack(
+          children: [
+            Column(
+              children: [
+                _buildHeader(),
+                _buildFilterPills(),
+                if (activeThreads.isNotEmpty && !_onlyActive && !_searchMode)
+                  _buildLiveActiveBanner(activeThreads),
+                if (_showHidden) _buildHiddenBanner(),
+                Expanded(
+                  child: RefreshIndicator(
+                    color: const Color(0xFFA5B4FC),
+                    backgroundColor: const Color(0xFF1C1C1E),
+                    onRefresh: () => widget.client.reconnectNow(),
+                    child: _buildThreadList(sections),
+                  ),
+                ),
+              ],
+            ),
+            Positioned(
+              left: 14,
+              right: 14,
+              bottom: 12,
+              child: _buildFloatingAskBar(),
+            ),
+          ],
+        );
+
         return Scaffold(
           key: _scaffoldKey,
           backgroundColor: Colors.black,
           drawer: _buildDrawer(),
           body: SafeArea(
-            child: Stack(
-              children: [
-                Column(
-                  children: [
-                    _buildHeader(),
-                    _buildFilterPills(),
-                    if (activeThreads.isNotEmpty && !_onlyActive && !_searchMode)
-                      _buildLiveActiveBanner(activeThreads),
-                    if (_showHidden)
-                      _buildHiddenBanner(),
-                    Expanded(
-                      child: RefreshIndicator(
-                        color: const Color(0xFFA5B4FC),
-                        backgroundColor: const Color(0xFF1C1C1E),
-                        onRefresh: () => widget.client.reconnectNow(),
-                        child: _buildThreadList(sections),
+            child: isDesktop
+                ? Row(
+                    children: [
+                      SizedBox(width: 390, child: leftPane),
+                      const VerticalDivider(
+                          width: 1, thickness: 1, color: Color(0xFF1E1E24)),
+                      Expanded(
+                        child: _desktopSelectedThread != null
+                            ? ChatScreen(
+                                key: ValueKey(
+                                    '${_desktopSelectedThread!.hostId}::${_desktopSelectedThread!.id}'),
+                                client: widget.client,
+                                thread: _desktopSelectedThread!,
+                                embedded: true,
+                              )
+                            : const Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.hub_outlined,
+                                        size: 42, color: Color(0xFF3F3F46)),
+                                    SizedBox(height: 12),
+                                    Text(
+                                      'Codex Hub',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    SizedBox(height: 4),
+                                    Text(
+                                      '在左侧选择任意主机的对话开始协作',
+                                      style: TextStyle(
+                                        color: Color(0xFF71717A),
+                                        fontSize: 13.5,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                       ),
-                    ),
-                  ],
-                ),
-                Positioned(
-                  left: 14,
-                  right: 14,
-                  bottom: 12,
-                  child: _buildFloatingAskBar(),
-                ),
-              ],
-            ),
+                    ],
+                  )
+                : leftPane,
           ),
         );
       },

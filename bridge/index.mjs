@@ -1,9 +1,9 @@
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { hostname, homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AppServer, RpcError } from './rpc.mjs';
 import { boundDelta, guessMime, toMobileItem, visibleItemTypes } from './presentation.mjs';
@@ -688,6 +688,77 @@ function removeSubscription(threadId, source, clientWs) {
   }
 }
 
+const SKIP_DIRS = new Set([
+  '.git', 'node_modules', 'build', '.dart_tool', '.venv', 'venv', 'dist', 'target', '__pycache__', '.gradle', '.idea', 'obj', 'bin',
+]);
+
+let cachedSkills = [];
+let cachedSkillsAt = 0;
+
+function listSkills() {
+  if (Date.now() - cachedSkillsAt < 30_000 && cachedSkills.length) return cachedSkills;
+  const skillsDir = join(codexHome, 'skills');
+  const results = [];
+  if (existsSync(skillsDir)) {
+    const scan = (dir, depth) => {
+      if (depth > 2) return;
+      let entries;
+      try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const e of entries) {
+        const full = join(dir, e.name);
+        if (e.isDirectory()) {
+          const skillMd = join(full, 'SKILL.md');
+          if (existsSync(skillMd)) {
+            try {
+              const raw = readFileSync(skillMd, 'utf8').slice(0, 1500);
+              const nameMatch = raw.match(/^name:\s*(.+)$/m);
+              const descMatch = raw.match(/^description:\s*(.+)$/m);
+              results.push({
+                id: e.name,
+                name: (nameMatch ? nameMatch[1].trim().replace(/^['"]|['"]$/g, '') : e.name),
+                description: (descMatch ? descMatch[1].trim().replace(/^['"]|['"]$/g, '') : '').slice(0, 140),
+                path: skillMd,
+              });
+            } catch {}
+          } else {
+            scan(full, depth + 1);
+          }
+        }
+      }
+    };
+    scan(skillsDir, 0);
+  }
+  cachedSkills = results;
+  cachedSkillsAt = Date.now();
+  return results;
+}
+
+function listWorkspaceFiles(cwd, query = '', limit = 80) {
+  if (!cwd || !existsSync(cwd)) return [];
+  const q = String(query || '').trim().toLowerCase();
+  const files = [];
+  const walk = (dir, depth) => {
+    if (depth > 4 || files.length >= limit) return;
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (files.length >= limit) break;
+      if (e.name.startsWith('.') && e.name !== '.env.example') continue;
+      if (e.isDirectory()) {
+        if (!SKIP_DIRS.has(e.name)) walk(join(dir, e.name), depth + 1);
+      } else if (e.isFile()) {
+        const full = join(dir, e.name);
+        const rel = relative(cwd, full).replace(/\\/g, '/');
+        if (!q || e.name.toLowerCase().includes(q) || rel.toLowerCase().includes(q)) {
+          files.push({ name: e.name, relPath: rel, path: full });
+        }
+      }
+    }
+  };
+  walk(cwd, 0);
+  return files;
+}
+
 async function handleRequest(method, params, source, clientWs) {
   const { threadId } = params || {};
   if (method === 'thread.unsubscribe') {
@@ -743,6 +814,16 @@ async function handleRequest(method, params, source, clientWs) {
       size: st.size,
       dataBase64: buf.toString('base64'),
     };
+  }
+  if (method === 'mention.catalog') {
+    const cwd = String(params?.cwd || '').trim();
+    const query = String(params?.query || '').trim();
+    const q = query.toLowerCase();
+    const skills = listSkills().filter(
+      (s) => !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q),
+    );
+    const files = listWorkspaceFiles(cwd, query, 80);
+    return { skills, files };
   }
   if (method === 'file.read') {
     let rawPath = String(params?.path || '').trim();

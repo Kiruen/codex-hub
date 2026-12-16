@@ -12,16 +12,19 @@ import '../widgets/attachment_widgets.dart';
 import '../widgets/codex_spinner.dart';
 import '../widgets/connection_sheet.dart';
 import '../widgets/diff_viewer.dart';
+import '../widgets/mention_picker.dart';
 import '../widgets/meta_sheets.dart';
 
 class ChatScreen extends StatefulWidget {
   final CodexClient client;
   final CodexThread thread;
+  final bool embedded;
 
   const ChatScreen({
     super.key,
     required this.client,
     required this.thread,
+    this.embedded = false,
   });
 
   @override
@@ -37,6 +40,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final List<ChatItem> _items = [];
   final List<PromptRequest> _prompts = [];
   final List<PendingAttachment> _pendingAttachments = [];
+  final List<MentionItem> _pendingMentions = [];
   final Set<String> _dismissedQuestionIds = {};
   final Set<String> _expandedTools = {};
 
@@ -399,22 +403,58 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  void _openMentionPicker({bool stripTrailingAt = false}) {
+    if (stripTrailingAt && _inputCtrl.text.endsWith('@')) {
+      _inputCtrl.text =
+          _inputCtrl.text.substring(0, _inputCtrl.text.length - 1);
+      _inputCtrl.selection = TextSelection.fromPosition(
+          TextPosition(offset: _inputCtrl.text.length));
+    }
+    HapticFeedback.lightImpact();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => MentionPickerSheet(
+        client: widget.client,
+        currentHostId: widget.thread.hostId,
+        currentCwd: widget.thread.cwd,
+        currentThreadId: widget.thread.id,
+        onSelect: (item) {
+          setState(() {
+            if (!_pendingMentions.any((m) => m.uniqueKey == item.uniqueKey)) {
+              _pendingMentions.add(item);
+            }
+          });
+        },
+      ),
+    );
+  }
+
   Future<void> _send([String? overrideText]) async {
-    final text = (overrideText ?? _inputCtrl.text).trim();
+    final rawText = (overrideText ?? _inputCtrl.text).trim();
     final atts = List<PendingAttachment>.from(_pendingAttachments);
-    if ((text.isEmpty && atts.isEmpty) || _sending) return;
+    final mentions = List<MentionItem>.from(_pendingMentions);
+    if ((rawText.isEmpty && atts.isEmpty && mentions.isEmpty) || _sending) return;
     HapticFeedback.lightImpact();
     if (overrideText == null) _inputCtrl.clear();
+
+    final displayBubble = [
+      if (mentions.isNotEmpty)
+        mentions.map((m) => '@${m.title}').join(' '),
+      rawText,
+    ].where((s) => s.isNotEmpty).join('\n');
 
     final localId = 'local-${DateTime.now().microsecondsSinceEpoch}';
     setState(() {
       _sending = true;
       _error = null;
       _pendingAttachments.clear();
+      _pendingMentions.clear();
       _items.add(ChatItem(
         id: localId,
         kind: 'user',
-        text: text,
+        text: displayBubble,
         status: 'completed',
         attachments: atts
             .map((a) => ChatAttachment(
@@ -429,10 +469,25 @@ class _ChatScreenState extends State<ChatScreen> {
     _scrollToLatest();
 
     try {
+      final finalText = mentions.isEmpty
+          ? rawText
+          : await widget.client.compileMentionsPrompt(
+              targetHostId: widget.thread.hostId,
+              userText: rawText.isEmpty ? '请结合以上引用内容继续处理。' : rawText,
+              mentions: mentions
+                  .map((m) => {
+                        'kind': m.kind,
+                        'hostId': m.hostId,
+                        'id': m.id,
+                        'title': m.title,
+                        'path': m.path ?? '',
+                      })
+                  .toList(),
+            );
       await widget.client.sendMessage(
         widget.thread.hostId,
         widget.thread.id,
-        text,
+        finalText,
         attachments: atts,
       );
       if (mounted) {
@@ -446,8 +501,9 @@ class _ChatScreenState extends State<ChatScreen> {
       setState(() {
         _sending = false;
         _items.removeWhere((item) => item.id == localId);
-        if (overrideText == null) _inputCtrl.text = text;
+        if (overrideText == null) _inputCtrl.text = rawText;
         _pendingAttachments.addAll(atts);
+        _pendingMentions.addAll(mentions);
         _error = e.toString().replaceFirst('Exception: ', '');
       });
     }
@@ -810,20 +866,22 @@ class _ChatScreenState extends State<ChatScreen> {
       padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
       child: Row(
         children: [
-          GestureDetector(
-            onTap: () => Navigator.pop(context),
-            child: Container(
-              width: 40,
-              height: 40,
-              decoration: const BoxDecoration(
-                color: Color(0xFF1C1C1E),
-                shape: BoxShape.circle,
+          if (!widget.embedded) ...[
+            GestureDetector(
+              onTap: () => Navigator.pop(context),
+              child: Container(
+                width: 40,
+                height: 40,
+                decoration: const BoxDecoration(
+                  color: Color(0xFF1C1C1E),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.arrow_back_rounded,
+                    color: Colors.white, size: 20),
               ),
-              child: const Icon(Icons.arrow_back_rounded,
-                  color: Colors.white, size: 20),
             ),
-          ),
-          const SizedBox(width: 12),
+            const SizedBox(width: 12),
+          ],
           Expanded(
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -1734,13 +1792,62 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Widget _buildPendingMentionsBar() {
+    if (_pendingMentions.isEmpty) return const SizedBox.shrink();
+    return Container(
+      height: 36,
+      margin: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: _pendingMentions.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 6),
+        itemBuilder: (_, idx) {
+          final m = _pendingMentions[idx];
+          final isCross = m.kind == 'thread' && m.hostId != widget.thread.hostId;
+          final badgeColor = m.kind == 'thread'
+              ? widget.client.hostColor(m.hostId)
+              : const Color(0xFFA5B4FC);
+          return Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: const Color(0xFF1F1F28),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                  color: badgeColor.withValues(alpha: 0.45), width: 0.8),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '@${m.title}${isCross ? " · ${widget.client.hostShortLabel(m.hostId)}" : ""}',
+                  style: TextStyle(
+                      color: badgeColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500),
+                ),
+                const SizedBox(width: 5),
+                GestureDetector(
+                  onTap: () => setState(() => _pendingMentions.removeAt(idx)),
+                  child: const Icon(Icons.close_rounded,
+                      size: 14, color: Color(0xFFA1A1AA)),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Widget _buildComposer() {
-    final canSend =
-        _inputCtrl.text.trim().isNotEmpty || _pendingAttachments.isNotEmpty;
+    final canSend = _inputCtrl.text.trim().isNotEmpty ||
+        _pendingAttachments.isNotEmpty ||
+        _pendingMentions.isNotEmpty;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        _buildPendingMentionsBar(),
         _buildPendingAttachmentsBar(),
         Padding(
           padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
@@ -1759,15 +1866,34 @@ class _ChatScreenState extends State<ChatScreen> {
                   child: GestureDetector(
                     onTap: _openAttachmentMenu,
                     child: Container(
-                      width: 36,
+                      width: 34,
                       height: 36,
                       decoration: const BoxDecoration(shape: BoxShape.circle),
                       child: const Icon(Icons.add_rounded,
-                          color: Colors.white, size: 23),
+                          color: Colors.white, size: 22),
                     ),
                   ),
                 ),
-                const SizedBox(width: 4),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: GestureDetector(
+                    onTap: () => _openMentionPicker(),
+                    child: Container(
+                      width: 30,
+                      height: 36,
+                      alignment: Alignment.center,
+                      child: const Text(
+                        '@',
+                        style: TextStyle(
+                          color: Color(0xFFA5B4FC),
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 2),
                 Expanded(
                   child: TextField(
                     controller: _inputCtrl,
@@ -1778,16 +1904,21 @@ class _ChatScreenState extends State<ChatScreen> {
                     style: const TextStyle(color: Colors.white, fontSize: 15.5),
                     decoration: InputDecoration(
                       hintText: _status == 'active'
-                          ? '补充指令（将实时引导或排队）'
-                          : '回复 Codex',
+                          ? '补充指令（输入 @ 跨机引用）'
+                          : '回复 Codex（输入 @ 跨机引用）',
                       hintStyle: const TextStyle(
                         color: Color(0xFF8E8E93),
-                        fontSize: 15.5,
+                        fontSize: 15,
                       ),
                       border: InputBorder.none,
                       contentPadding: const EdgeInsets.symmetric(vertical: 10),
                     ),
-                    onChanged: (_) => setState(() {}),
+                    onChanged: (v) {
+                      setState(() {});
+                      if (v == '@' || v.endsWith(' @')) {
+                        _openMentionPicker(stripTrailingAt: true);
+                      }
+                    },
                   ),
                 ),
                 const SizedBox(width: 6),
