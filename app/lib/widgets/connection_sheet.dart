@@ -215,20 +215,50 @@ class _ConnectionSheetState extends State<ConnectionSheet> {
                           style: TextStyle(color: Color(0xFF71717A), fontSize: 11.5)),
                     ),
                   if (agy?['loggedIn'] == true && agyLines.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    const Text('Antigravity (Gemini / Claude)',
-                        style: TextStyle(
-                            color: Color(0xFF60A5FA),
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 3),
-                    ...agyLines.take(4).map((line) => Text(
+                    const Padding(
+                      padding: EdgeInsets.only(top: 10, bottom: 2),
+                      child: Divider(color: Color(0xFF27272A), height: 1),
+                    ),
+                    ...agyLines.map((line) {
+                      final parts = line.split('\t').map((s) => s.trim()).toList();
+                      if (parts.length >= 3) {
+                        final rawGroup = parts[0];
+                        final rawWin = parts[1];
+                        final pctMatch = RegExp(r'(\d+)%').firstMatch(parts[2]);
+                        if (pctMatch != null) {
+                          final rem = int.tryParse(pctMatch.group(1)!) ?? 0;
+                          final used = (100 - rem).clamp(0, 100);
+                          final grp = rawGroup.toLowerCase().contains('gemini')
+                              ? 'Gemini'
+                              : (rawGroup.toLowerCase().contains('claude')
+                                  ? 'Claude / GPT'
+                                  : rawGroup);
+                          final win = rawWin.toLowerCase().contains('five')
+                              ? '5小时窗口'
+                              : (rawWin.toLowerCase().contains('week')
+                                  ? '7天周额度'
+                                  : rawWin);
+                          int? resetSec;
+                          if (parts.length >= 4 && parts[3].isNotEmpty) {
+                            final dt = DateTime.tryParse(parts[3]);
+                            if (dt != null) {
+                              resetSec = dt.millisecondsSinceEpoch ~/ 1000;
+                            }
+                          }
+                          return _quotaBar('$grp $win', used, resetSec);
+                        }
+                      }
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
                           line,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                              color: Color(0xFFD4D4D8), fontSize: 11),
-                        )),
+                              color: Color(0xFFA1A1AA), fontSize: 11.5),
+                        ),
+                      );
+                    }),
                   ],
                 ],
               ],
