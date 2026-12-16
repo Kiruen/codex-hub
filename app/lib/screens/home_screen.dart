@@ -1276,6 +1276,23 @@ class _HomeScreenState extends State<HomeScreen> {
                               ),
                             )),
                       ],
+                      if (c.exactTime && relTime.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        GestureDetector(
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            c.setExactTime(false);
+                          },
+                          child: Text(
+                            relTime,
+                            style: const TextStyle(
+                              color: Color(0xFF636366),
+                              fontSize: 10.5,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                   if (meta.note != null && meta.note!.isNotEmpty) ...[
@@ -1293,26 +1310,28 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
             ),
-            const SizedBox(width: 10),
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: thread.isActive
-                  ? const CodexArcSpinner(size: 18, strokeWidth: 2.0)
-                  : GestureDetector(
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        c.setExactTime(!c.exactTime);
-                      },
-                      child: Text(
-                        relTime,
-                        style: TextStyle(
-                          color: const Color(0xFF636366),
-                          fontSize: c.exactTime ? 10.5 : 11.5,
-                          fontFeatures: const [FontFeature.tabularFigures()],
+            if (thread.isActive || !c.exactTime) ...[
+              const SizedBox(width: 10),
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: thread.isActive
+                    ? const CodexArcSpinner(size: 18, strokeWidth: 2.0)
+                    : GestureDetector(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          c.setExactTime(true);
+                        },
+                        child: Text(
+                          relTime,
+                          style: const TextStyle(
+                            color: Color(0xFF636366),
+                            fontSize: 11.5,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
                         ),
                       ),
-                    ),
-            ),
+              ),
+            ],
           ],
         ),
       ),
