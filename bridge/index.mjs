@@ -880,7 +880,7 @@ function listWorkspaceFiles(cwd, query = '', limit = 80) {
 }
 
 async function handleRequest(method, params, source, clientWs) {
-  const { threadId } = params || {};
+  let { threadId } = params || {};
   if (method === 'thread.unsubscribe') {
     removeSubscription(threadId, source, clientWs);
     return {};
