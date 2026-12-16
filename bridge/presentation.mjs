@@ -58,10 +58,14 @@ function parseUserTextBlock(rawText) {
   const hasAnnotations = rawText.includes('<response-annotations>');
   const hasSelectedText = rawText.includes('# Selected text:');
   const hasRefChats = rawText.includes('## Referenced chats with Codex:');
+  const hasCrossRef =
+    rawText.includes('## Referenced ChatGPT Conversation') ||
+    rawText.includes('## Cross-Host Referenced Conversation') ||
+    rawText.includes('## Referenced Project');
   const reqMarker = '## My request:';
   const reqIdx = rawText.indexOf(reqMarker);
 
-  if (!hasFilesHeader && !hasAnnotations && !hasSelectedText && !hasRefChats) {
+  if (!hasFilesHeader && !hasAnnotations && !hasSelectedText && !hasRefChats && !hasCrossRef) {
     return { cleanText: rawText, parsedAttachments: [], annotations: [] };
   }
 
@@ -110,6 +114,15 @@ function parseUserTextBlock(rawText) {
     while ((sm = selRegex.exec(headerPart)) !== null) {
       const s = sm[1].trim();
       if (s) annotations.push(s);
+    }
+  }
+
+  if (hasCrossRef) {
+    const refRegex = /##\s+(?:Referenced ChatGPT Conversation|Cross-Host Referenced Conversation|Referenced Project)[^\n]*\r?\n([\s\S]*?)(?=\r?\n##\s+|$)/g;
+    let rm;
+    while ((rm = refRegex.exec(headerPart)) !== null) {
+      const fullBlock = rm[0].replace(/^##\s+/, '').trim();
+      if (fullBlock) annotations.push(fullBlock);
     }
   }
 

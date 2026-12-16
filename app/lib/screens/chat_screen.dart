@@ -44,6 +44,9 @@ class _ChatScreenState extends State<ChatScreen> {
   final Set<String> _dismissedQuestionIds = {};
   final Set<String> _expandedTools = {};
 
+  static const MethodChannel _voiceChannel =
+      MethodChannel('com.capable.codex_mobile/voice');
+
   bool _loading = true;
   bool _loadingOlder = false;
   bool _sending = false;
@@ -53,6 +56,8 @@ class _ChatScreenState extends State<ChatScreen> {
   String _title = '';
   String? _error;
   bool _showScrollDown = false;
+  String? _selectedModel; // null = host default
+  String? _selectedEffort; // null = host default
 
   @override
   void initState() {
@@ -506,6 +511,8 @@ class _ChatScreenState extends State<ChatScreen> {
         widget.thread.id,
         finalText,
         attachments: atts,
+        model: _selectedModel,
+        effort: _selectedEffort,
       );
       if (mounted) {
         setState(() {
@@ -1861,10 +1868,183 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Future<void> _startVoiceInput() async {
+    HapticFeedback.mediumImpact();
+    try {
+      final result =
+          await _voiceChannel.invokeMethod<String>('startVoiceInput');
+      if (!mounted || result == null || result.trim().isEmpty) return;
+      final spoken = result.trim();
+      final text = _inputCtrl.text;
+      final sel = _inputCtrl.selection;
+      final start = (sel.isValid && sel.start >= 0) ? sel.start : text.length;
+      final end = (sel.isValid && sel.end >= 0) ? sel.end : text.length;
+      final next = text.replaceRange(start, end, spoken);
+      _inputCtrl.value = TextEditingValue(
+        text: next,
+        selection: TextSelection.collapsed(offset: start + spoken.length),
+      );
+      setState(() {});
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('语音输入不可用：${e.toString().replaceFirst("PlatformException(", "").split(",").first}'),
+            backgroundColor: const Color(0xFF262628),
+          ),
+        );
+      }
+    }
+  }
+
+  void _openModelEffortSheet() {
+    _unfocus();
+    HapticFeedback.lightImpact();
+    const models = <({String? id, String label})>[
+      (id: null, label: '默认（跟随主机）'),
+      (id: 'gpt-5.4', label: 'GPT-5.4'),
+      (id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex'),
+      (id: 'gpt-5.2-codex', label: 'GPT-5.2 Codex'),
+      (id: 'o3', label: 'o3'),
+    ];
+    const efforts = <({String? id, String label})>[
+      (id: null, label: '默认'),
+      (id: 'low', label: '低'),
+      (id: 'medium', label: '中'),
+      (id: 'high', label: '高'),
+      (id: 'xhigh', label: '超高'),
+    ];
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF141417),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setModalState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF3A3A3C),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                const Text('模型选择',
+                    style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600)),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: models.map((m) {
+                    final sel = _selectedModel == m.id;
+                    return GestureDetector(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _selectedModel = m.id);
+                        setModalState(() {});
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: sel
+                              ? const Color(0xFF2B2B34)
+                              : const Color(0xFF1C1C20),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: sel
+                                ? const Color(0xFFA5B4FC)
+                                : const Color(0xFF2D2D33),
+                            width: 0.9,
+                          ),
+                        ),
+                        child: Text(
+                          m.label,
+                          style: TextStyle(
+                            color: sel ? Colors.white : const Color(0xFFA1A1AA),
+                            fontSize: 13,
+                            fontWeight:
+                                sel ? FontWeight.w600 : FontWeight.normal,
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 18),
+                const Text('思考档位 (Reasoning Effort)',
+                    style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600)),
+                const SizedBox(height: 10),
+                Row(
+                  children: efforts.map((e) {
+                    final sel = _selectedEffort == e.id;
+                    return Expanded(
+                      child: GestureDetector(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _selectedEffort = e.id);
+                          setModalState(() {});
+                        },
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 3),
+                          padding: const EdgeInsets.symmetric(vertical: 9),
+                          decoration: BoxDecoration(
+                            color: sel
+                                ? const Color(0xFF2B2B34)
+                                : const Color(0xFF1C1C20),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: sel
+                                  ? const Color(0xFFA5B4FC)
+                                  : const Color(0xFF2D2D33),
+                              width: 0.9,
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            e.label,
+                            style: TextStyle(
+                              color:
+                                  sel ? Colors.white : const Color(0xFFA1A1AA),
+                              fontSize: 12.5,
+                              fontWeight:
+                                  sel ? FontWeight.w600 : FontWeight.normal,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildComposer() {
     final canSend = _inputCtrl.text.trim().isNotEmpty ||
         _pendingAttachments.isNotEmpty ||
         _pendingMentions.isNotEmpty;
+    final hasCustomModel = _selectedModel != null || _selectedEffort != null;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -1888,7 +2068,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   child: GestureDetector(
                     onTap: _openAttachmentMenu,
                     child: Container(
-                      width: 34,
+                      width: 32,
                       height: 36,
                       decoration: const BoxDecoration(shape: BoxShape.circle),
                       child: const Icon(Icons.add_rounded,
@@ -1901,7 +2081,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   child: GestureDetector(
                     onTap: () => _openMentionPicker(),
                     child: Container(
-                      width: 30,
+                      width: 28,
                       height: 36,
                       alignment: Alignment.center,
                       child: const Text(
@@ -1915,13 +2095,31 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                   ),
                 ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: GestureDetector(
+                    onTap: _openModelEffortSheet,
+                    child: Container(
+                      width: 30,
+                      height: 36,
+                      alignment: Alignment.center,
+                      child: Icon(
+                        Icons.tune_rounded,
+                        size: 18,
+                        color: hasCustomModel
+                            ? const Color(0xFF34D399)
+                            : const Color(0xFF8E8E93),
+                      ),
+                    ),
+                  ),
+                ),
                 const SizedBox(width: 2),
                 Expanded(
                   child: TextField(
                     controller: _inputCtrl,
                     focusNode: _focusNode,
-                    minLines: 2,
-                    maxLines: 6,
+                    minLines: 1,
+                    maxLines: 5,
                     textInputAction: TextInputAction.newline,
                     style: const TextStyle(color: Colors.white, fontSize: 15.5),
                     decoration: InputDecoration(
@@ -1959,19 +2157,34 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                     ),
                   )
+                else if (!canSend)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: GestureDetector(
+                      onTap: _startVoiceInput,
+                      onLongPress: _startVoiceInput,
+                      child: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFF2B2B30),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(Icons.mic_none_rounded,
+                            color: Colors.white, size: 20),
+                      ),
+                    ),
+                  )
                 else
                   Padding(
                     padding: const EdgeInsets.only(bottom: 4),
                     child: GestureDetector(
-                      onTap: canSend && !_sending ? () => _send() : null,
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 140),
+                      onTap: !_sending ? () => _send() : null,
+                      child: Container(
                         width: 36,
                         height: 36,
-                        decoration: BoxDecoration(
-                          color: canSend
-                              ? Colors.white
-                              : const Color(0xFF343438),
+                        decoration: const BoxDecoration(
+                          color: Colors.white,
                           shape: BoxShape.circle,
                         ),
                         child: _sending
@@ -1982,11 +2195,9 @@ class _ChatScreenState extends State<ChatScreen> {
                                   color: Colors.black,
                                 ),
                               )
-                            : Icon(
+                            : const Icon(
                                 Icons.arrow_upward_rounded,
-                                color: canSend
-                                    ? Colors.black
-                                    : const Color(0xFF71717A),
+                                color: Colors.black,
                                 size: 20,
                               ),
                       ),

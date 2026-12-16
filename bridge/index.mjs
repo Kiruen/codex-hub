@@ -648,11 +648,18 @@ async function deliver(params, newThread, messageId) {
     }
   }
   try {
-    await app.call('turn/start', {
+    const turnParams = {
       threadId,
       clientUserMessageId: messageId,
       input: userInput(params, savedAttachments),
-    });
+    };
+    if (typeof params.model === 'string' && params.model.trim()) {
+      turnParams.model = params.model.trim();
+    }
+    if (typeof params.effort === 'string' && params.effort.trim()) {
+      turnParams.effort = params.effort.trim();
+    }
+    await app.call('turn/start', turnParams);
   } catch (error) {
     if (!newThread && ownedElsewhere(error)) return queueMessage(threadId, params, messageId, savedAttachments);
     throw error;
