@@ -64,6 +64,7 @@ class _ChatScreenState extends State<ChatScreen> {
   String? _selectedEffort; // null = host default
 
   late String _threadId;
+  late String _activeHostId;
   late bool _isChatGptDraft;
   String? _chatGptConvId;
   String? _chatGptParentMsgId;
@@ -74,6 +75,11 @@ class _ChatScreenState extends State<ChatScreen> {
     super.initState();
     _threadId = widget.thread.id;
     _isChatGptDraft = widget.initialChatGptMode;
+    _activeHostId = _isChatGptDraft
+        ? (widget.client.preferredChatGptHostId(
+                currentHostId: widget.thread.hostId) ??
+            widget.thread.hostId)
+        : widget.thread.hostId;
     _title = widget.thread.title;
     _status = widget.thread.status;
     widget.client.addThreadEventListener(_onThreadEvent);
@@ -548,7 +554,7 @@ class _ChatScreenState extends State<ChatScreen> {
             );
       if (_isChatGptDraft) {
         final res = await widget.client.sendChatGptDirect(
-          widget.thread.hostId,
+          _activeHostId,
           finalText,
           conversationId: _chatGptConvId,
           parentMessageId: _chatGptParentMsgId,
@@ -1061,6 +1067,7 @@ class _ChatScreenState extends State<ChatScreen> {
                               HapticFeedback.selectionClick();
                               setState(() {
                                 _isChatGptDraft = false;
+                                _activeHostId = widget.thread.hostId;
                                 _selectedModel = null;
                                 _selectedEffort = null;
                               });
@@ -1092,6 +1099,10 @@ class _ChatScreenState extends State<ChatScreen> {
                               HapticFeedback.selectionClick();
                               setState(() {
                                 _isChatGptDraft = true;
+                                _activeHostId = widget.client
+                                        .preferredChatGptHostId(
+                                            currentHostId: _activeHostId) ??
+                                    _activeHostId;
                                 _selectedModel = null;
                                 _selectedEffort = null;
                               });
@@ -1117,6 +1128,36 @@ class _ChatScreenState extends State<ChatScreen> {
                               ),
                             ),
                           ),
+                          if (_isChatGptDraft) ...[
+                            const SizedBox(width: 6),
+                            Builder(builder: (_) {
+                              final h = c.hosts[_activeHostId];
+                              final loggedIn = h?.chatgptLoggedIn == true;
+                              return GestureDetector(
+                                onTap: _openChatGptHostPicker,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 7, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: loggedIn
+                                        ? const Color(0xFF064E3B)
+                                        : const Color(0xFF3F2A0D),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    '${c.hostShortLabel(_activeHostId)} · ${loggedIn ? "已登录" : "未登录"} ▾',
+                                    style: TextStyle(
+                                      color: loggedIn
+                                          ? const Color(0xFF34D399)
+                                          : const Color(0xFFFBBF24),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }),
+                          ],
                         ],
                       ),
                     )
@@ -2076,12 +2117,109 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  void _openChatGptHostPicker() {
+    _unfocus();
+    HapticFeedback.lightImpact();
+    final hosts = widget.client.hostList;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF141417),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(ctx).size.height * 0.65,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 10),
+              Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF3A3A3C),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(20, 14, 20, 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    '选择 ChatGPT 账号主机',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: hosts.length,
+                  itemBuilder: (_, i) {
+                    final h = hosts[i];
+                    final selected = h.id == _activeHostId;
+                    return ListTile(
+                      leading: Icon(
+                        h.chatgptLoggedIn
+                            ? Icons.check_circle_rounded
+                            : Icons.error_outline_rounded,
+                        color: h.chatgptLoggedIn
+                            ? const Color(0xFF34D399)
+                            : const Color(0xFFFBBF24),
+                        size: 20,
+                      ),
+                      title: Text(
+                        '${widget.client.hostShortLabel(h.id)} (${h.name})',
+                        style: const TextStyle(color: Colors.white, fontSize: 14.5),
+                      ),
+                      subtitle: Text(
+                        h.chatgptLoggedIn
+                            ? '已登录 ChatGPT · 可直接发送'
+                            : '未登录 ChatGPT（可在该主机运行 codex login）',
+                        style: TextStyle(
+                          color: h.chatgptLoggedIn
+                              ? const Color(0xFF34D399)
+                              : const Color(0xFFFBBF24),
+                          fontSize: 12,
+                        ),
+                      ),
+                      trailing: selected
+                          ? const Icon(Icons.check_rounded,
+                              color: Color(0xFF38BDF8), size: 18)
+                          : null,
+                      onTap: () {
+                        setState(() {
+                          _activeHostId = h.id;
+                          _selectedModel = null;
+                          _selectedEffort = null;
+                        });
+                        Navigator.pop(ctx);
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _openModelEffortSheet() {
     _unfocus();
     HapticFeedback.lightImpact();
     List<Map<String, dynamic>> liveModels = _isChatGptDraft
-        ? (widget.client.getCachedChatGptModels(widget.thread.hostId) ?? [])
-        : (widget.client.getCachedHostModels(widget.thread.hostId) ?? []);
+        ? (widget.client.getCachedChatGptModels(_activeHostId) ?? [])
+        : (widget.client.getCachedHostModels(_activeHostId) ?? []);
     bool loadingModels = liveModels.isEmpty;
 
     String effortLabel(String e) {
@@ -2122,8 +2260,8 @@ class _ChatScreenState extends State<ChatScreen> {
           if (loadingModels) {
             loadingModels = false;
             final fut = _isChatGptDraft
-                ? widget.client.fetchChatGptModels(widget.thread.hostId)
-                : widget.client.fetchHostModels(widget.thread.hostId);
+                ? widget.client.fetchChatGptModels(_activeHostId)
+                : widget.client.fetchHostModels(_activeHostId);
             fut.then((fetched) {
               if (ctx.mounted) {
                 setModalState(() => liveModels = fetched);

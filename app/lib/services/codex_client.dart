@@ -1314,6 +1314,19 @@ class CodexClient extends ChangeNotifier {
     return list;
   }
 
+  String? preferredChatGptHostId({String? currentHostId}) {
+    if (currentHostId != null) {
+      final cur = hosts[currentHostId];
+      if (cur != null && cur.online && cur.chatgptLoggedIn) {
+        return currentHostId;
+      }
+    }
+    for (final h in hostList) {
+      if (h.online && h.chatgptLoggedIn) return h.id;
+    }
+    return currentHostId;
+  }
+
   Future<Map<String, dynamic>> sendChatGptDirect(
     String hostId,
     String text, {

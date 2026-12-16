@@ -153,6 +153,7 @@ class CodexHost {
   final String id;
   final String name;
   final bool online;
+  final bool chatgptLoggedIn;
   final List<CodexProject> projects;
   final Map<String, CodexThread> threads;
 
@@ -160,6 +161,7 @@ class CodexHost {
     required this.id,
     required this.name,
     required this.online,
+    this.chatgptLoggedIn = false,
     required this.projects,
     required this.threads,
   });
@@ -181,6 +183,7 @@ class CodexHost {
       id: hostId,
       name: (json['name'] ?? hostId).toString(),
       online: json['online'] == true,
+      chatgptLoggedIn: json['chatgptLoggedIn'] == true,
       projects: projects,
       threads: threads,
     );
