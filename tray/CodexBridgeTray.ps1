@@ -114,12 +114,12 @@ $tray.ContextMenuStrip = $menu
 $tray.Add_DoubleClick({ Start-Process "http://127.0.0.1:$Port/" })
 
 $timer = [System.Windows.Forms.Timer]::new()
-$timer.Interval = 5000
+$timer.Interval = 15000
 $updateStatus = {
     try {
         $req = [System.Net.WebRequest]::Create("http://127.0.0.1:$Port/health")
         $req.Proxy = $null
-        $req.Timeout = 1500
+        $req.Timeout = 4000
         $resp = $req.GetResponse()
         $sr = [System.IO.StreamReader]::new($resp.GetResponseStream())
         $json = $sr.ReadToEnd() | ConvertFrom-Json
@@ -127,17 +127,23 @@ $updateStatus = {
         $script:failCount = 0
         $relayTag = if ($json.relayConnected) { "中转在线" } else { "中转重连" }
         $itemStatus.Text = "$($json.hostName) · $($json.projects)项目/$($json.threads)对话 · $relayTag"
-        $tray.Text = "Codex Bridge ($($json.hostName)) · $relayTag"
+        $tray.Text = "Codex Hub ($($json.hostName)) · $relayTag"
         $tray.Icon = $iconOnline
     } catch {
         $script:failCount++
-        $itemStatus.Text = if ($script:userStopped) { "Bridge 已手动停止" } else { "Bridge 异常（自动自愈中...）" }
-        $tray.Text = "Codex Bridge · 未运行"
+        $alive = $null -ne (Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -EA SilentlyContinue |
+            Where-Object { $_.CommandLine -like "*$BridgeDir*" } | Select-Object -First 1)
+        if ($alive) {
+            # Process is alive (just briefly busy); don't spam or restart
+            $script:failCount = 0
+            return
+        }
+        $itemStatus.Text = if ($script:userStopped) { "Bridge 已手动停止" } else { "Bridge 未运行（正在静默恢复）" }
+        $tray.Text = "Codex Hub · 未运行"
         $tray.Icon = $iconOffline
-        if (-not $script:userStopped -and $script:failCount -ge 3) {
+        if (-not $script:userStopped -and $script:failCount -ge 2) {
             $script:failCount = 0
             Start-ScheduledTask -TaskName $TaskName -EA SilentlyContinue
-            $tray.ShowBalloonTip(3000, "Codex Bridge 自愈", "检测到服务中断，已自动重新拉起 Bridge。", [System.Windows.Forms.ToolTipIcon]::Info)
         }
     }
 }
