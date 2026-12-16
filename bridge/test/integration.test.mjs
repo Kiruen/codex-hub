@@ -254,7 +254,7 @@ test('WS RPC: quota.get returns codex and antigravity quota objects', async (t) 
   if (!ctx) return;
   const { ws } = await openWs(ctx.WebSocket, ctx.token);
   try {
-    const res = await rpc(ws, 'i-quota', 'quota.get');
+    const res = await rpc(ws, 'i-quota', 'quota.get', {}, 15000);
     assert.equal(res.error, undefined);
     assert.equal(typeof res.result?.codex, 'object');
     assert.equal(typeof res.result?.antigravity, 'object');

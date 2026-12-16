@@ -283,7 +283,7 @@ export function createAntigravityProvider() {
   }
 
   async function getUsage(force = false) {
-    if (!force && cachedUsage && Date.now() - cachedUsageAt < 60_000) {
+    if (!force && cachedUsage && Date.now() - cachedUsageAt < 300_000) {
       return cachedUsage;
     }
     const bin = findBinary();
@@ -291,17 +291,21 @@ export function createAntigravityProvider() {
       return { available: false, loggedIn: false, lines: [] };
     }
     const res = await new Promise((resolve) => {
-      execFile(bin, ['usage'], { timeout: 4000, windowsHide: true }, (err, stdout, stderr) => {
+      execFile(bin, ['usage'], { timeout: 12_000, windowsHide: true }, (err, stdout, stderr) => {
         const out = `${stdout || ''}\n${stderr || ''}`;
-        if (err || /please sign in|authentication required/i.test(out)) {
+        if (/please sign in|authentication required/i.test(out)) {
           resolve({ available: true, loggedIn: false, lines: [] });
           return;
         }
-        const lines = String(stdout || '')
+        const lines = out
           .split(/\r?\n/)
           .map((l) => l.replace(/\x1b\[[0-9;]*m/g, '').trim())
-          .filter((l) => l && !/^fetching/i.test(l));
-        resolve({ available: true, loggedIn: true, lines: lines.slice(0, 12) });
+          .filter((l) => l && !/^fetching/i.test(l) && !/^error:/i.test(l));
+        resolve({
+          available: true,
+          loggedIn: !err || lines.length > 0,
+          lines: lines.slice(0, 12),
+        });
       });
     });
     cachedUsage = res;
