@@ -856,14 +856,19 @@ class _ChatScreenState extends State<ChatScreen> {
     HapticFeedback.lightImpact();
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF141417),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
-      builder: (_) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(ctx).size.height * 0.72,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
             const SizedBox(height: 10),
             Container(
               width: 36,
@@ -933,6 +938,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           ],
+        ),
         ),
       ),
     );
@@ -1445,6 +1451,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
           ],
         ),
+        ),
       ),
     );
   }
@@ -1707,6 +1714,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           ],
+        ),
         ),
       ),
     );
@@ -1984,12 +1992,15 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     }
 
+    bool showModelList = false;
+    String modelQuery = '';
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF141417),
+      backgroundColor: const Color(0xFF1C1C1F),
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (_) => StatefulBuilder(
         builder: (ctx, setModalState) {
@@ -2011,105 +2022,232 @@ class _ChatScreenState extends State<ChatScreen> {
               ? ((currentModelObj['efforts'] as List?) ?? const [])
                   .map((e) => e.toString())
                   .toList()
-              : const ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+              : const ['low', 'medium', 'high', 'xhigh', 'max'];
+          final sliderSteps = <String?>[null, ...supportedEfforts];
+          final currentIndex =
+              sliderSteps.indexOf(_selectedEffort).clamp(0, sliderSteps.length - 1);
+          final currentEffortText = _selectedEffort == null
+              ? '默认'
+              : effortLabel(_selectedEffort!);
+          final currentModelDisplay = currentModelObj != null
+              ? (currentModelObj['name'] ?? _selectedModel).toString()
+              : (_selectedModel ?? '默认模型 (${widget.client.hostShortLabel(widget.thread.hostId)})');
 
           return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 36,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF3A3A3C),
-                        borderRadius: BorderRadius.circular(2),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx).size.height * 0.78,
+              ),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // Top bar: ⚡ | Effort Title | ↻ Reset
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.bolt_rounded,
+                          color: _selectedEffort != null
+                              ? const Color(0xFF38BDF8)
+                              : const Color(0xFF71717A),
+                          size: 22,
+                        ),
+                        Expanded(
+                          child: Column(
+                            children: [
+                              Text(
+                                currentEffortText,
+                                style: const TextStyle(
+                                  color: Color(0xFF7DD3FC),
+                                  fontSize: 19,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.2,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              GestureDetector(
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  setModalState(
+                                      () => showModelList = !showModelList);
+                                },
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      currentModelDisplay,
+                                      style: const TextStyle(
+                                        color: Color(0xFFA1A1AA),
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 2),
+                                    Icon(
+                                      showModelList
+                                          ? Icons.keyboard_arrow_down_rounded
+                                          : Icons.chevron_right_rounded,
+                                      color: const Color(0xFF71717A),
+                                      size: 17,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        GestureDetector(
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() {
+                              _selectedModel = null;
+                              _selectedEffort = null;
+                            });
+                            setModalState(() {});
+                          },
+                          child: const Padding(
+                            padding: EdgeInsets.all(4),
+                            child: Icon(Icons.refresh_rounded,
+                                color: Color(0xFF71717A), size: 21),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 20),
+                    // Thick pill-shaped discrete blue slider
+                    SliderTheme(
+                      data: SliderTheme.of(ctx).copyWith(
+                        trackHeight: 28,
+                        activeTrackColor: const Color(0xFF0A84FF),
+                        inactiveTrackColor: const Color(0xFF2C2C30),
+                        thumbColor: Colors.white,
+                        thumbShape: const RoundSliderThumbShape(
+                          enabledThumbRadius: 15,
+                          elevation: 3,
+                        ),
+                        overlayShape:
+                            const RoundSliderOverlayShape(overlayRadius: 22),
+                        activeTickMarkColor: const Color(0x80FFFFFF),
+                        inactiveTickMarkColor: const Color(0x40FFFFFF),
+                        tickMarkShape: const RoundSliderTickMarkShape(
+                          tickMarkRadius: 2.5,
+                        ),
+                      ),
+                      child: Slider(
+                        value: currentIndex.toDouble(),
+                        min: 0,
+                        max: (sliderSteps.length - 1).toDouble(),
+                        divisions: sliderSteps.length > 1
+                            ? sliderSteps.length - 1
+                            : 1,
+                        onChanged: (v) {
+                          final idx =
+                              v.round().clamp(0, sliderSteps.length - 1);
+                          final next = sliderSteps[idx];
+                          if (next != _selectedEffort) {
+                            HapticFeedback.selectionClick();
+                            setState(() => _selectedEffort = next);
+                            setModalState(() {});
+                          }
+                        },
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      const Text('模型选择',
-                          style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600)),
-                      const SizedBox(width: 8),
-                      Text(
-                        widget.client.hostShortLabel(widget.thread.hostId),
-                        style: TextStyle(
-                          color: widget.client.hostColor(widget.thread.hostId),
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+                    if (showModelList) ...[
+                      const SizedBox(height: 16),
+                      const Divider(color: Color(0xFF2C2C30), height: 1),
+                      const SizedBox(height: 12),
+                      TextField(
+                        onChanged: (v) =>
+                            setModalState(() => modelQuery = v.trim().toLowerCase()),
+                        style: const TextStyle(color: Colors.white, fontSize: 14),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          prefixIcon: const Icon(Icons.search_rounded,
+                              color: Color(0xFF71717A), size: 18),
+                          hintText:
+                              '搜索模型 · ${widget.client.hostShortLabel(widget.thread.hostId)}',
+                          hintStyle: const TextStyle(
+                              color: Color(0xFF71717A), fontSize: 13.5),
+                          filled: true,
+                          fillColor: const Color(0xFF141417),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide.none,
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 10),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 280),
+                        child: ListView(
+                          shrinkWrap: true,
+                          children: [
+                            ListTile(
+                              dense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 0),
+                              title: const Text(
+                                '默认（跟随主机）',
+                                style: TextStyle(
+                                    color: Colors.white, fontSize: 14.5),
+                              ),
+                              trailing: _selectedModel == null
+                                  ? const Icon(Icons.check_rounded,
+                                      color: Color(0xFF38BDF8), size: 18)
+                                  : null,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                setState(() => _selectedModel = null);
+                                setModalState(() => showModelList = false);
+                              },
+                            ),
+                            ...liveModels.where((m) {
+                              if (modelQuery.isEmpty) return true;
+                              final slug = m['slug'].toString().toLowerCase();
+                              final name =
+                                  (m['name'] ?? slug).toString().toLowerCase();
+                              return slug.contains(modelQuery) ||
+                                  name.contains(modelQuery);
+                            }).map((m) {
+                              final slug = m['slug'].toString();
+                              final name = (m['name'] ?? slug).toString();
+                              final selected = _selectedModel == slug;
+                              return ListTile(
+                                dense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 0),
+                                title: Text(
+                                  name,
+                                  style: TextStyle(
+                                    color: selected
+                                        ? Colors.white
+                                        : const Color(0xFFD4D4D8),
+                                    fontSize: 14.5,
+                                    fontWeight: selected
+                                        ? FontWeight.w600
+                                        : FontWeight.normal,
+                                  ),
+                                ),
+                                trailing: selected
+                                    ? const Icon(Icons.check_rounded,
+                                        color: Color(0xFF38BDF8), size: 18)
+                                    : null,
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  setState(() => _selectedModel = slug);
+                                  setModalState(() => showModelList = false);
+                                },
+                              );
+                            }),
+                          ],
                         ),
                       ),
                     ],
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      _choiceChip(
-                        label: '默认（跟随主机）',
-                        selected: _selectedModel == null,
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          setState(() => _selectedModel = null);
-                          setModalState(() {});
-                        },
-                      ),
-                      ...liveModels.map((m) {
-                        final slug = m['slug'].toString();
-                        final name = (m['name'] ?? slug).toString();
-                        return _choiceChip(
-                          label: name,
-                          selected: _selectedModel == slug,
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            setState(() => _selectedModel = slug);
-                            setModalState(() {});
-                          },
-                        );
-                      }),
-                    ],
-                  ),
-                  const SizedBox(height: 18),
-                  const Text('思考档位 (Reasoning Effort)',
-                      style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      _choiceChip(
-                        label: '默认',
-                        selected: _selectedEffort == null,
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          setState(() => _selectedEffort = null);
-                          setModalState(() {});
-                        },
-                      ),
-                      ...supportedEfforts.map((e) => _choiceChip(
-                            label: effortLabel(e),
-                            selected: _selectedEffort == e,
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              setState(() => _selectedEffort = e);
-                              setModalState(() {});
-                            },
-                          )),
-                    ],
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           );
