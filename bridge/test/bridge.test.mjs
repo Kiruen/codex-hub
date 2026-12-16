@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { boundDelta, guessMime, toMobileItem, visibleItemTypes } from '../presentation.mjs';
 import { buildContextHandoff } from '../providers/handoff.mjs';
-import { createAntigravityProvider } from '../providers/antigravity.mjs';
+import { createAntigravityProvider, extractStreamJsonText } from '../providers/antigravity.mjs';
 import { createChatGptModule } from '../chatgpt.mjs';
 
 // ============================================================
@@ -209,6 +209,30 @@ test('antigravity: listModels returns valid schema and caches result', async () 
 test('antigravity: interrupt returns false for unknown threadId', () => {
   const agy = createAntigravityProvider();
   assert.equal(agy.interrupt('does-not-exist'), false);
+});
+
+test('antigravity: extractStreamJsonText parses real agy step_update and result events', () => {
+  assert.deepEqual(
+    extractStreamJsonText({
+      event: 'step_update',
+      step_update: { step_type: 'agent_response', text_delta: 'PONG' },
+    }),
+    { text: 'PONG', replace: false },
+  );
+  assert.deepEqual(
+    extractStreamJsonText({
+      event: 'step_update',
+      step_update: { step_type: 'user_input', text_delta: 'ignored' },
+    }),
+    { text: '', replace: false },
+  );
+  assert.deepEqual(
+    extractStreamJsonText({
+      event: 'result',
+      result: { status: 'SUCCESS', response: 'PONG\n' },
+    }),
+    { text: 'PONG\n', replace: true },
+  );
 });
 
 // ============================================================

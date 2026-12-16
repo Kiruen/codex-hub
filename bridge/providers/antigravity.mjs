@@ -11,6 +11,64 @@ const FALLBACK_MODELS = [
   { slug: 'claude-sonnet-5.5', name: 'Claude Sonnet 5.5', efforts: ['low', 'medium', 'high'] },
 ];
 
+export function extractStreamJsonText(ev) {
+  if (!ev || typeof ev !== 'object') return { text: '', replace: false };
+  // 0. Antigravity CLI native stream-json schema:
+  //    {"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"..."}}
+  //    {"event":"result","result":{"status":"SUCCESS","response":"..."}}
+  if (ev.event === 'step_update' && ev.step_update) {
+    if (
+      ev.step_update.step_type === 'agent_response' &&
+      typeof ev.step_update.text_delta === 'string' &&
+      ev.step_update.text_delta
+    ) {
+      return { text: ev.step_update.text_delta, replace: false };
+    }
+    return { text: '', replace: false };
+  }
+  if (ev.event === 'result' && ev.result && typeof ev.result === 'object') {
+    if (typeof ev.result.response === 'string' && ev.result.response) {
+      return { text: ev.result.response, replace: true };
+    }
+    return { text: '', replace: false };
+  }
+  // 1. Streaming delta (generic stream-json)
+  const streamDelta =
+    ev.event?.delta?.text ??
+    (typeof ev.delta === 'object' ? ev.delta?.text : ev.delta);
+  if (typeof streamDelta === 'string' && streamDelta) {
+    return { text: streamDelta, replace: false };
+  }
+  // 2. Full assistant message with content blocks: { type: 'assistant', message: { content: [{ type: 'text', text }] } }
+  const msgContent = ev.message?.content;
+  if (Array.isArray(msgContent)) {
+    const joined = msgContent
+      .filter((b) => b && (b.type === 'text' || typeof b.text === 'string'))
+      .map((b) => String(b.text || ''))
+      .join('');
+    if (joined) return { text: joined, replace: true };
+  }
+  // 3. Direct content array on event
+  if (Array.isArray(ev.content)) {
+    const joined = ev.content
+      .filter((b) => b && (b.type === 'text' || typeof b.text === 'string'))
+      .map((b) => String(b.text || ''))
+      .join('');
+    if (joined) return { text: joined, replace: true };
+  }
+  // 4. Direct text / content / result strings
+  if (typeof ev.text === 'string' && ev.text) {
+    return { text: ev.text, replace: false };
+  }
+  if (typeof ev.content === 'string' && ev.content) {
+    return { text: ev.content, replace: false };
+  }
+  if (typeof ev.result === 'string' && ev.result) {
+    return { text: ev.result, replace: true };
+  }
+  return { text: '', replace: false };
+}
+
 export function createAntigravityProvider() {
   let cachedModels = null;
   let cachedAt = 0;
@@ -128,33 +186,35 @@ export function createAntigravityProvider() {
       activeProcs.set(threadId, child);
 
       let buf = '';
+      let rawStdout = '';
       let stderrText = '';
       let fullReply = '';
 
       const handleLine = (line) => {
         const trimmed = line.trim();
         if (!trimmed) return;
+        rawStdout += trimmed + '\n';
         try {
           const ev = JSON.parse(trimmed);
-          if (ev.conversation_id || ev.conversationId || ev.session_id) {
-            threadConvMap.set(
-              threadId,
-              String(ev.conversation_id || ev.conversationId || ev.session_id),
-            );
+          const cid =
+            ev.conversation_id ||
+            ev.conversationId ||
+            ev.session_id ||
+            ev.step_update?.conversation_id ||
+            ev.result?.conversation_id;
+          if (cid) {
+            threadConvMap.set(threadId, String(cid));
           }
-          const delta =
-            ev.delta?.text ??
-            ev.delta ??
-            ev.text ??
-            ev.content ??
-            ev.result ??
-            '';
-          if (typeof delta === 'string' && delta) {
-            if (ev.type === 'result' && fullReply) {
-              // Final result already streamed
+          const extracted = extractStreamJsonText(ev);
+          if (extracted.text) {
+            if (extracted.replace) {
+              if (extracted.text.length >= fullReply.length) {
+                fullReply = extracted.text;
+                onDelta?.(extracted.text, fullReply);
+              }
             } else {
-              fullReply += delta;
-              onDelta?.(delta, fullReply);
+              fullReply += extracted.text;
+              onDelta?.(extracted.text, fullReply);
             }
           }
         } catch {
@@ -204,8 +264,8 @@ export function createAntigravityProvider() {
           }
           return;
         }
-        onComplete?.(fullReply);
-        resolve({ reply: fullReply, conversationId: threadConvMap.get(threadId) || '' });
+        onComplete?.(fullReply.trim());
+        resolve({ reply: fullReply.trim(), conversationId: threadConvMap.get(threadId) || '' });
       });
     });
   }
