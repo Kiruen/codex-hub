@@ -52,7 +52,7 @@ const catalogRows = state.prepare(
     'FROM threads WHERE agent_nickname IS NULL AND agent_role IS NULL AND attached_thread_parent_id IS NULL',
 );
 const latestTurn = history.prepare(
-  'SELECT turn_id, status, started_at, completed_at FROM thread_turns WHERE thread_id = ? ORDER BY rollout_ordinal DESC LIMIT 1',
+  'SELECT turn_id, status, error_json, started_at, completed_at FROM thread_turns WHERE thread_id = ? ORDER BY rollout_ordinal DESC LIMIT 1',
 );
 const activeRows = history.prepare("SELECT DISTINCT thread_id FROM thread_turns WHERE status = 'inProgress'");
 const itemFilter = visibleItemTypes.map(() => '?').join(',');
@@ -374,6 +374,15 @@ async function snapshotThread(threadId) {
   for (const item of output.get(threadId)?.values() ?? []) {
     if (!items.has(item.id) || item.status === 'streaming') items.set(item.id, item);
   }
+  const lastTurn = latestTurn.get(threadId);
+  if (lastTurn?.status === 'failed' && lastTurn.error_json) {
+    try {
+      const errObj = JSON.parse(lastTurn.error_json);
+      const errMsg = String(errObj?.message || '本轮执行失败').trim();
+      const errId = `turn-err-${lastTurn.turn_id}`;
+      items.set(errId, { id: errId, kind: 'system', status: 'failed', text: `⚠ ${errMsg}` });
+    } catch {}
+  }
   const activePrompts = [...pendingPrompts.entries()]
     .filter(([, p]) => p.threadId === threadId)
     .map(([id, p]) => ({ id, method: p.method, params: p.params }));
@@ -457,6 +466,16 @@ app.on('notification', (method, params) => {
     const sub = subscriptions.get(threadId);
     if (sub) sub.status = status;
     emitThreadEvent(threadId, { kind: 'status', status });
+    if (!started && turn?.error?.message) {
+      const errItem = {
+        id: `turn-err-${turn.id || Date.now()}`,
+        kind: 'system',
+        status: 'failed',
+        text: `⚠ ${String(turn.error.message).trim()}`,
+      };
+      bufferItem(threadId, errItem);
+      emitThreadEvent(threadId, { kind: 'item', item: errItem });
+    }
     if (!started) {
       setTimeout(() => {
         if (!activeTurns.has(threadId)) output.delete(threadId);
