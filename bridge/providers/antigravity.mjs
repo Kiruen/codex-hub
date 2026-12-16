@@ -291,7 +291,7 @@ export function createAntigravityProvider() {
       return { available: false, loggedIn: false, lines: [] };
     }
     const res = await new Promise((resolve) => {
-      execFile(bin, ['usage'], { timeout: 10_000, windowsHide: true }, (err, stdout, stderr) => {
+      execFile(bin, ['usage'], { timeout: 4000, windowsHide: true }, (err, stdout, stderr) => {
         const out = `${stdout || ''}\n${stderr || ''}`;
         if (err || /please sign in|authentication required/i.test(out)) {
           resolve({ available: true, loggedIn: false, lines: [] });
