@@ -1246,17 +1246,21 @@ class _ChatScreenState extends State<ChatScreen> {
       );
     }
 
-    // reverse: true guarantees opening any thread lands at the exact latest message!
+    // Align(topCenter) + shrinkWrap: true + reverse: true:
+    // Short threads stack naturally top-down like ChatGPT, while long threads still land at offset 0 (latest) in 0ms!
     final total = _items.length + (_hasMore ? 1 : 0);
-    return ListView.builder(
-      controller: _scrollCtrl,
-      reverse: true,
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      physics: const BouncingScrollPhysics(
-          parent: AlwaysScrollableScrollPhysics()),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-      itemCount: total,
-      itemBuilder: (context, revIndex) {
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ListView.builder(
+        controller: _scrollCtrl,
+        reverse: true,
+        shrinkWrap: true,
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics()),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        itemCount: total,
+        itemBuilder: (context, revIndex) {
         if (_hasMore && revIndex == total - 1) {
           return Center(
             child: Padding(
@@ -1280,6 +1284,7 @@ class _ChatScreenState extends State<ChatScreen> {
         final item = _items[_items.length - 1 - revIndex];
         return _buildItem(item);
       },
+      ),
     );
   }
 
@@ -1591,7 +1596,163 @@ class _ChatScreenState extends State<ChatScreen> {
               const Padding(
                 padding: EdgeInsets.only(top: 6),
                 child: CodexArcSpinner(size: 14, strokeWidth: 1.8),
+              )
+            else if (item.text.trim().isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _msgMicroBtn(
+                      icon: Icons.copy_rounded,
+                      tooltip: '复制',
+                      onTap: () => _copyText(item.text),
+                    ),
+                    const SizedBox(width: 14),
+                    _msgMicroBtn(
+                      icon: Icons.format_quote_rounded,
+                      tooltip: '引用回复',
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        final snippet = item.text.trim().length > 140
+                            ? '${item.text.trim().substring(0, 140)}…'
+                            : item.text.trim();
+                        final quoted = snippet
+                            .split('\n')
+                            .map((l) => '> $l')
+                            .join('\n');
+                        final cur = _inputCtrl.text;
+                        _inputCtrl.text =
+                            cur.isEmpty ? '$quoted\n\n' : '$cur\n$quoted\n\n';
+                        _inputCtrl.selection = TextSelection.collapsed(
+                            offset: _inputCtrl.text.length);
+                        _focusNode.requestFocus();
+                      },
+                    ),
+                    const SizedBox(width: 14),
+                    _msgMicroBtn(
+                      icon: Icons.refresh_rounded,
+                      tooltip: '重试上一条提问',
+                      onTap: () {
+                        final idx = _items.indexOf(item);
+                        String? lastPrompt;
+                        for (var i = idx - 1; i >= 0; i--) {
+                          if (_items[i].kind == 'user' &&
+                              _items[i].text.trim().isNotEmpty) {
+                            lastPrompt = _items[i].text.trim();
+                            break;
+                          }
+                        }
+                        if (lastPrompt != null && !_sending) {
+                          HapticFeedback.lightImpact();
+                          _send(overrideText: lastPrompt);
+                        }
+                      },
+                    ),
+                    const SizedBox(width: 14),
+                    _msgMicroBtn(
+                      icon: Icons.more_horiz_rounded,
+                      tooltip: '更多',
+                      onTap: () => _openAssistantMoreMenu(item),
+                    ),
+                  ],
+                ),
               ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _msgMicroBtn({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: Icon(icon, size: 17, color: const Color(0xFF8E8E93)),
+        ),
+      ),
+    );
+  }
+
+  void _openAssistantMoreMenu(ChatItem item) {
+    _unfocus();
+    HapticFeedback.selectionClick();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF141417),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 10),
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: const Color(0xFF3A3A3C),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(height: 8),
+            ListTile(
+              leading: const Icon(Icons.copy_rounded,
+                  color: Color(0xFFD4D4D8), size: 20),
+              title: const Text('复制全部内容',
+                  style: TextStyle(color: Colors.white, fontSize: 14.5)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _copyText(item.text);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.text_fields_rounded,
+                  color: Color(0xFFD4D4D8), size: 20),
+              title: const Text('自由选择部分文本',
+                  style: TextStyle(color: Colors.white, fontSize: 14.5)),
+              onTap: () {
+                Navigator.pop(ctx);
+                showModalBottomSheet(
+                  context: context,
+                  isScrollControlled: true,
+                  backgroundColor: const Color(0xFF141417),
+                  shape: const RoundedRectangleBorder(
+                    borderRadius:
+                        BorderRadius.vertical(top: Radius.circular(22)),
+                  ),
+                  builder: (sctx) => SafeArea(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: MediaQuery.of(sctx).size.height * 0.78,
+                      ),
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
+                        child: SelectableText(
+                          item.text,
+                          style: const TextStyle(
+                            color: Color(0xFFF4F4F5),
+                            fontSize: 15,
+                            height: 1.55,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: 6),
           ],
         ),
       ),
