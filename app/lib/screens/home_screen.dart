@@ -48,6 +48,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _openConnectionSheet() {
+    FocusManager.instance.primaryFocus?.unfocus();
     HapticFeedback.lightImpact();
     showModalBottomSheet(
       context: context,
@@ -72,6 +73,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _openThreadActions(CodexThread thread) {
+    FocusManager.instance.primaryFocus?.unfocus();
     HapticFeedback.mediumImpact();
     showModalBottomSheet(
       context: context,
@@ -82,6 +84,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _openProjectActions(HostProjectRef ref) {
+    FocusManager.instance.primaryFocus?.unfocus();
     HapticFeedback.mediumImpact();
     showModalBottomSheet(
       context: context,
@@ -1060,6 +1063,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     return ListView.builder(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       physics: const BouncingScrollPhysics(
           parent: AlwaysScrollableScrollPhysics()),
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 98),

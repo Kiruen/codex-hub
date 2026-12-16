@@ -75,6 +75,7 @@ class ChangedFilesSummaryPill extends StatelessWidget {
 }
 
 void showChangedFilesSheet(BuildContext context, List<FileDiffEntry> files) {
+  FocusManager.instance.primaryFocus?.unfocus();
   showModalBottomSheet(
     context: context,
     isScrollControlled: true,

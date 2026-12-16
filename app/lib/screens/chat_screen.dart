@@ -323,7 +323,10 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  void _unfocus() => FocusManager.instance.primaryFocus?.unfocus();
+
   void _openAttachmentMenu() {
+    _unfocus();
     HapticFeedback.lightImpact();
     showModalBottomSheet(
       context: context,
@@ -752,6 +755,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _openQuickThreadSwitch() {
+    _unfocus();
     final c = widget.client;
     final recent = c.allThreads
         .where((t) =>
@@ -1016,6 +1020,7 @@ class _ChatScreenState extends State<ChatScreen> {
     return ListView.builder(
       controller: _scrollCtrl,
       reverse: true,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       physics: const BouncingScrollPhysics(
           parent: AlwaysScrollableScrollPhysics()),
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -1410,6 +1415,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
     // 3. Local file path (file:///... or C:/... or /...) -> preview right inside app!
     if (!mounted) return;
+    _unfocus();
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1524,6 +1530,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _openToolDetailSheet(ChatItem item, String header) {
+    _unfocus();
     HapticFeedback.lightImpact();
     final body = item.kind == 'reasoning'
         ? item.text
@@ -1624,6 +1631,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _openToolContextMenu(ChatItem item, String header) {
+    _unfocus();
     HapticFeedback.mediumImpact();
     final body = item.kind == 'reasoning'
         ? item.text
