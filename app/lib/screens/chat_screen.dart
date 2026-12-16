@@ -1451,7 +1451,6 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
           ],
         ),
-        ),
       ),
     );
   }
@@ -1714,7 +1713,6 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           ],
-        ),
         ),
       ),
     );
