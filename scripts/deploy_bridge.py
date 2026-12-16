@@ -77,6 +77,7 @@ def deploy():
     ssh_ps(
         r"""
 Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -like '*CodexMobileBridge*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -EA SilentlyContinue };
+Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | Where-Object { $_.CommandLine -like '*CodexBridgeTray.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -EA SilentlyContinue };
 Start-Sleep -Milliseconds 300;
 Expand-Archive -LiteralPath 'C:\CodexMobileBridge\bundle.zip' -DestinationPath 'C:\CodexMobileBridge' -Force;
 Remove-Item -LiteralPath 'C:\CodexMobileBridge\bundle.zip' -Force
