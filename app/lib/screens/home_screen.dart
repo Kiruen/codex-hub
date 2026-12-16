@@ -83,6 +83,156 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _openNewThreadForProject(HostProjectRef ref) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    HapticFeedback.lightImpact();
+    final ctrl = TextEditingController();
+    final hostLabel = widget.client.hostShortLabel(ref.hostId);
+    final hostColor = widget.client.hostColor(ref.hostId);
+    final projName =
+        widget.client.getProjectMeta(ref.hostId, ref.project.id).alias ??
+            ref.project.name;
+    bool sending = false;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF141417),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final bottomInset = MediaQuery.of(ctx).viewInsets.bottom;
+          return Padding(
+            padding: EdgeInsets.fromLTRB(18, 12, 18, 18 + bottomInset),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF3A3A3C),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    const Icon(Icons.add_comment_outlined,
+                        color: Colors.white, size: 19),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '在 $projName 新建对话',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    _microHostBadge(hostLabel, hostColor),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: ctrl,
+                  autofocus: true,
+                  minLines: 2,
+                  maxLines: 5,
+                  style: const TextStyle(color: Colors.white, fontSize: 15),
+                  decoration: InputDecoration(
+                    hintText: '输入首条指令…',
+                    hintStyle: const TextStyle(color: Color(0xFF71717A)),
+                    filled: true,
+                    fillColor: const Color(0xFF1C1C20),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    onPressed: sending
+                        ? null
+                        : () async {
+                            final text = ctrl.text.trim();
+                            if (text.isEmpty) return;
+                            setModalState(() => sending = true);
+                            try {
+                              final res = await widget.client.startThread(
+                                ref.hostId,
+                                ref.project.path,
+                                text,
+                              );
+                              if (!ctx.mounted) return;
+                              Navigator.pop(ctx);
+                              final newId = res['threadId']?.toString();
+                              if (newId != null && newId.isNotEmpty) {
+                                _openThread(CodexThread(
+                                  id: newId,
+                                  hostId: ref.hostId,
+                                  title: text.length > 60
+                                      ? text.substring(0, 60)
+                                      : text,
+                                  preview: text,
+                                  cwd: ref.project.path,
+                                  projectId: ref.project.id,
+                                  pinned: false,
+                                  status: 'active',
+                                  updatedAt:
+                                      DateTime.now().millisecondsSinceEpoch ~/
+                                          1000,
+                                  createdAt:
+                                      DateTime.now().millisecondsSinceEpoch ~/
+                                          1000,
+                                ));
+                              }
+                            } catch (e) {
+                              if (ctx.mounted) {
+                                setModalState(() => sending = false);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                        '创建失败: ${e.toString().replaceFirst("Exception: ", "")}'),
+                                    backgroundColor: const Color(0xFF2A1417),
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                    child: Text(
+                      sending ? '正在创建…' : '创建并进入对话',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   void _openProjectActions(HostProjectRef ref) {
     FocusManager.instance.primaryFocus?.unfocus();
     HapticFeedback.mediumImpact();
@@ -1151,6 +1301,22 @@ class _HomeScreenState extends State<HomeScreen> {
                         size: 18,
                       ),
                     ),
+                    const Spacer(),
+                    if (section.projectRef != null)
+                      GestureDetector(
+                        onTap: () =>
+                            _openNewThreadForProject(section.projectRef!),
+                        child: Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1C1C20),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Icon(Icons.add_rounded,
+                              color: Color(0xFFD4D4D8), size: 17),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -1561,8 +1727,11 @@ class _HomeScreenState extends State<HomeScreen> {
                                 color: Color(0xFF71717A), fontSize: 11.5),
                           )
                         : null,
-                    trailing: unreadCnt > 0
-                        ? Container(
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (unreadCnt > 0) ...[
+                          Container(
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 6, vertical: 2),
                             decoration: BoxDecoration(
@@ -1577,8 +1746,27 @@ class _HomeScreenState extends State<HomeScreen> {
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
-                          )
-                        : null,
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        GestureDetector(
+                          onTap: () {
+                            Navigator.pop(context);
+                            _openNewThreadForProject(ref);
+                          },
+                          child: Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF1E1E24),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Icon(Icons.add_rounded,
+                                color: Color(0xFFD4D4D8), size: 17),
+                          ),
+                        ),
+                      ],
+                    ),
                     selected: selected,
                     selectedTileColor: const Color(0xFF1C1C1E),
                     onTap: () {
