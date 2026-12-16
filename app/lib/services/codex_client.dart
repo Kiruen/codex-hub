@@ -1285,9 +1285,59 @@ class CodexClient extends ChangeNotifier {
   }
 
   final Map<String, List<Map<String, dynamic>>> _chatGptListCache = {};
+  final Map<String, List<Map<String, dynamic>>> _chatGptModelsCache = {};
 
   List<Map<String, dynamic>> getCachedChatGptList(String hostId) =>
       _chatGptListCache[hostId] ?? const [];
+
+  List<Map<String, dynamic>>? getCachedChatGptModels(String hostId) =>
+      _chatGptModelsCache[hostId];
+
+  Future<List<Map<String, dynamic>>> fetchChatGptModels(
+    String hostId, {
+    bool force = false,
+  }) async {
+    if (!force && _chatGptModelsCache.containsKey(hostId)) {
+      return _chatGptModelsCache[hostId]!;
+    }
+    final res = await request(
+      hostId,
+      'chatgpt.models',
+      {'force': force},
+      timeout: const Duration(seconds: 12),
+    );
+    final list = ((res['models'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    if (list.isNotEmpty) _chatGptModelsCache[hostId] = list;
+    return list;
+  }
+
+  Future<Map<String, dynamic>> sendChatGptDirect(
+    String hostId,
+    String text, {
+    String? conversationId,
+    String? parentMessageId,
+    String? model,
+    String? thinkingEffort,
+  }) async {
+    return request(
+      hostId,
+      'chatgpt.send',
+      {
+        'text': text,
+        if (conversationId != null && conversationId.isNotEmpty)
+          'conversationId': conversationId,
+        if (parentMessageId != null && parentMessageId.isNotEmpty)
+          'parentMessageId': parentMessageId,
+        if (model != null && model.isNotEmpty) 'model': model,
+        if (thinkingEffort != null && thinkingEffort.isNotEmpty)
+          'thinkingEffort': thinkingEffort,
+      },
+      timeout: const Duration(seconds: 90),
+    );
+  }
 
   Future<List<Map<String, dynamic>>> listChatGptConversations(
     String hostId, {

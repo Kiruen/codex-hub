@@ -65,7 +65,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
   late String _threadId;
   late bool _isChatGptDraft;
-  bool get _isDraft => _threadId.isEmpty;
+  String? _chatGptConvId;
+  String? _chatGptParentMsgId;
+  bool get _isDraft => _threadId.isEmpty && _chatGptConvId == null;
 
   @override
   void initState() {
@@ -544,23 +546,50 @@ class _ChatScreenState extends State<ChatScreen> {
                       })
                   .toList(),
             );
-      if (_isDraft) {
-        final res = _isChatGptDraft
-            ? await widget.client.startChatGptThread(
-                widget.thread.hostId,
-                finalText,
-                attachments: atts,
-                model: _selectedModel,
-                reasoningEffort: _selectedEffort,
-              )
-            : await widget.client.startThread(
-                widget.thread.hostId,
-                widget.thread.cwd,
-                finalText,
-                attachments: atts,
-                model: _selectedModel,
-                reasoningEffort: _selectedEffort,
-              );
+      if (_isChatGptDraft) {
+        final res = await widget.client.sendChatGptDirect(
+          widget.thread.hostId,
+          finalText,
+          conversationId: _chatGptConvId,
+          parentMessageId: _chatGptParentMsgId,
+          model: _selectedModel,
+          thinkingEffort: _selectedEffort,
+        );
+        final convId = (res['conversationId'] ?? '').toString();
+        final parentId = (res['parentMessageId'] ?? '').toString();
+        final reply = (res['reply'] ?? '').toString();
+        if (convId.isNotEmpty) _chatGptConvId = convId;
+        if (parentId.isNotEmpty) _chatGptParentMsgId = parentId;
+        if (mounted) {
+          setState(() {
+            _sending = false;
+            _status = 'idle';
+            if ((_title.isEmpty || _title == '新对话' || _title == '新 ChatGPT 对话') &&
+                rawText.isNotEmpty) {
+              _title = rawText.length > 36
+                  ? '${rawText.substring(0, 36)}…'
+                  : rawText;
+            }
+            if (reply.isNotEmpty) {
+              _items.add(ChatItem(
+                id: 'cg-reply-${DateTime.now().microsecondsSinceEpoch}',
+                kind: 'assistant',
+                text: reply,
+                status: 'completed',
+              ));
+            }
+          });
+          _scrollToLatest();
+        }
+      } else if (_isDraft) {
+        final res = await widget.client.startThread(
+          widget.thread.hostId,
+          widget.thread.cwd,
+          finalText,
+          attachments: atts,
+          model: _selectedModel,
+          reasoningEffort: _selectedEffort,
+        );
         final newId = (res['threadId'] ?? '').toString();
         if (newId.isNotEmpty) {
           _threadId = newId;
@@ -1030,7 +1059,11 @@ class _ChatScreenState extends State<ChatScreen> {
                           GestureDetector(
                             onTap: () {
                               HapticFeedback.selectionClick();
-                              setState(() => _isChatGptDraft = false);
+                              setState(() {
+                                _isChatGptDraft = false;
+                                _selectedModel = null;
+                                _selectedEffort = null;
+                              });
                             },
                             child: Container(
                               padding: const EdgeInsets.symmetric(
@@ -1057,7 +1090,11 @@ class _ChatScreenState extends State<ChatScreen> {
                           GestureDetector(
                             onTap: () {
                               HapticFeedback.selectionClick();
-                              setState(() => _isChatGptDraft = true);
+                              setState(() {
+                                _isChatGptDraft = true;
+                                _selectedModel = null;
+                                _selectedEffort = null;
+                              });
                             },
                             child: Container(
                               padding: const EdgeInsets.symmetric(
@@ -2042,12 +2079,17 @@ class _ChatScreenState extends State<ChatScreen> {
   void _openModelEffortSheet() {
     _unfocus();
     HapticFeedback.lightImpact();
-    List<Map<String, dynamic>> liveModels =
-        widget.client.getCachedHostModels(widget.thread.hostId) ?? [];
+    List<Map<String, dynamic>> liveModels = _isChatGptDraft
+        ? (widget.client.getCachedChatGptModels(widget.thread.hostId) ?? [])
+        : (widget.client.getCachedHostModels(widget.thread.hostId) ?? []);
     bool loadingModels = liveModels.isEmpty;
 
     String effortLabel(String e) {
       switch (e) {
+        case 'standard':
+          return '标准思考';
+        case 'extended':
+          return '深度思考';
         case 'low':
           return '低';
         case 'medium':
@@ -2079,9 +2121,10 @@ class _ChatScreenState extends State<ChatScreen> {
         builder: (ctx, setModalState) {
           if (loadingModels) {
             loadingModels = false;
-            widget.client
-                .fetchHostModels(widget.thread.hostId)
-                .then((fetched) {
+            final fut = _isChatGptDraft
+                ? widget.client.fetchChatGptModels(widget.thread.hostId)
+                : widget.client.fetchHostModels(widget.thread.hostId);
+            fut.then((fetched) {
               if (ctx.mounted) {
                 setModalState(() => liveModels = fetched);
               }

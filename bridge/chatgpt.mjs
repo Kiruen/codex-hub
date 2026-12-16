@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -11,6 +12,8 @@ import { join } from 'node:path';
 export function createChatGptModule(codexHome) {
   let cachedConversations = [];
   let cachedAt = 0;
+  let cachedModels = [];
+  let cachedModelsAt = 0;
 
   function readToken() {
     try {
@@ -121,10 +124,117 @@ export function createChatGptModule(codexHome) {
     };
   }
 
+  async function listModels(force = false) {
+    if (!force && Date.now() - cachedModelsAt < 60_000 && cachedModels.length) {
+      return cachedModels;
+    }
+    const token = readToken();
+    if (!token) return [];
+    try {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 8000);
+      const resp = await fetch('https://chatgpt.com/backend-api/models', {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'User-Agent': 'CodexDesktop/1.0',
+        },
+        signal: ac.signal,
+      });
+      clearTimeout(timer);
+      if (!resp.ok) return cachedModels;
+      const data = await resp.json();
+      const rawModels = Array.isArray(data?.models) ? data.models : [];
+      const seen = new Set();
+      cachedModels = rawModels
+        .filter((m) => m && m.slug && !seen.has(String(m.slug)))
+        .map((m) => {
+          seen.add(String(m.slug));
+          const efforts = Array.isArray(m.thinking_efforts)
+            ? m.thinking_efforts
+                .map((e) => String(e?.thinking_effort || '').trim())
+                .filter(Boolean)
+            : [];
+          return {
+            slug: String(m.slug),
+            name: String(m.title || m.slug),
+            efforts: efforts.length ? efforts : ['standard', 'extended'],
+          };
+        });
+      cachedModelsAt = Date.now();
+      return cachedModels;
+    } catch {
+      return cachedModels;
+    }
+  }
+
+  async function sendDirectMessage({ conversationId, parentMessageId, model, thinkingEffort, text }) {
+    const token = readToken();
+    if (!token) throw new Error('当前主机未登录 ChatGPT 账号');
+    const msgId = randomUUID();
+    const parentId = parentMessageId || randomUUID();
+    const body = {
+      action: 'next',
+      messages: [
+        {
+          id: msgId,
+          author: { role: 'user' },
+          content: { content_type: 'text', parts: [String(text || '')] },
+        },
+      ],
+      parent_message_id: parentId,
+      model: model || 'auto',
+      ...(conversationId ? { conversation_id: conversationId } : {}),
+      ...(thinkingEffort ? { thinking_effort: thinkingEffort } : {}),
+    };
+    const resp = await fetch('https://chatgpt.com/backend-api/conversation', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        'User-Agent': 'CodexDesktop/1.0',
+      },
+      body: JSON.stringify(body),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      throw new Error(`ChatGPT 接口返回 HTTP ${resp.status}${errText ? `: ${errText.slice(0, 160)}` : ''}`);
+    }
+    const raw = await resp.text();
+    let finalConvId = conversationId || '';
+    let finalAssistantText = '';
+    let lastMsgId = msgId;
+    for (const line of raw.split('\n')) {
+      if (!line.startsWith('data: ')) continue;
+      const payload = line.slice(6).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try {
+        const obj = JSON.parse(payload);
+        if (obj.conversation_id) finalConvId = String(obj.conversation_id);
+        const msg = obj.message;
+        if (msg?.author?.role === 'assistant') {
+          if (msg.id) lastMsgId = String(msg.id);
+          const parts = msg.content?.parts;
+          if (Array.isArray(parts)) {
+            finalAssistantText = parts.filter((p) => typeof p === 'string').join('\n');
+          }
+        }
+      } catch {}
+    }
+    cachedAt = 0; // invalidate list cache
+    return {
+      conversationId: finalConvId,
+      parentMessageId: lastMsgId,
+      reply: finalAssistantText,
+    };
+  }
+
   return {
     readToken,
     ensureChatWorkspace,
     listConversations,
     readConversation,
+    listModels,
+    sendDirectMessage,
   };
 }

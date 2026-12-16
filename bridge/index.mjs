@@ -946,6 +946,20 @@ async function handleRequest(method, params, source, clientWs) {
     const conversations = await chatgpt.listConversations(force);
     return { conversations, workspace: chatgpt.ensureChatWorkspace() };
   }
+  if (method === 'chatgpt.models') {
+    const force = params?.force === true;
+    const models = await chatgpt.listModels(force);
+    return { models };
+  }
+  if (method === 'chatgpt.send') {
+    return chatgpt.sendDirectMessage({
+      conversationId: params?.conversationId ? String(params.conversationId) : undefined,
+      parentMessageId: params?.parentMessageId ? String(params.parentMessageId) : undefined,
+      model: params?.model ? String(params.model) : undefined,
+      thinkingEffort: params?.thinkingEffort ? String(params.thinkingEffort) : undefined,
+      text: String(params?.text || ''),
+    });
+  }
   if (method === 'chatgpt.start') {
     const ws = chatgpt.ensureChatWorkspace();
     const messageId = String(params?.messageId || randomUUID());
