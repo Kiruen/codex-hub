@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/codex_models.dart';
@@ -1569,81 +1568,11 @@ class _ChatScreenState extends State<ChatScreen> {
       child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            MarkdownBody(
-              data: item.text.isEmpty
-                  ? '…'
-                  : preprocessMarkdownForDisplay(item.text),
+            RichMarkdownView(
+              data: item.text.isEmpty ? '…' : item.text,
+              fontSize: 15.5,
               selectable: true,
               onTapLink: (text, href, title) => _handleMarkdownLink(text, href),
-              styleSheet: MarkdownStyleSheet(
-                p: const TextStyle(
-                  color: Color(0xFFF4F4F5),
-                  fontSize: 15.5,
-                  height: 1.55,
-                ),
-                h1: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                ),
-                h2: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w600,
-                ),
-                h3: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                ),
-                code: const TextStyle(
-                  color: Color(0xFFE4E4E7),
-                  backgroundColor: Color(0xFF1E1E22),
-                  fontFamily: 'monospace',
-                  fontSize: 13.5,
-                ),
-                codeblockDecoration: BoxDecoration(
-                  color: const Color(0xFF141417),
-                  borderRadius: BorderRadius.circular(12),
-                  border:
-                      Border.all(color: const Color(0xFF27272A), width: 0.8),
-                ),
-                codeblockPadding: const EdgeInsets.all(12),
-                blockquoteDecoration: const BoxDecoration(
-                  border: Border(
-                    left: BorderSide(color: Color(0xFF52525B), width: 3),
-                  ),
-                ),
-                horizontalRuleDecoration: const BoxDecoration(
-                  border: Border(
-                    top: BorderSide(color: Color(0xFF2E2E33), width: 1),
-                  ),
-                ),
-                tableBorder: TableBorder.all(
-                  color: const Color(0xFF2E2E33),
-                  width: 0.8,
-                ),
-                tableHead: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13.5,
-                ),
-                tableBody: const TextStyle(
-                  color: Color(0xFFE4E4E7),
-                  fontSize: 13.5,
-                ),
-                tableCellsPadding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 7,
-                ),
-                listBullet: const TextStyle(color: Color(0xFFA1A1AA)),
-                checkbox: const TextStyle(color: Color(0xFFA5B4FC)),
-                a: const TextStyle(
-                  color: Color(0xFF93C5FD),
-                  decoration: TextDecoration.underline,
-                  decorationColor: Color(0x6693C5FD),
-                ),
-              ),
             ),
             if (item.isStreaming)
               const Padding(
@@ -2115,8 +2044,9 @@ class _ChatScreenState extends State<ChatScreen> {
                               controller: scrollController,
                               padding: const EdgeInsets.all(16),
                               child: title.toLowerCase().endsWith('.md')
-                                  ? MarkdownBody(
+                                  ? RichMarkdownView(
                                       data: snap.data?['content']?.toString() ?? '',
+                                      fontSize: 14.5,
                                       selectable: true,
                                       onTapLink: (t, h, _) =>
                                           _handleMarkdownLink(t, h),

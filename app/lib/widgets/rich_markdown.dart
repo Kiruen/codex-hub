@@ -1,6 +1,9 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 /// Preprocesses AI Markdown + LaTeX math + ChatGPT internal PUA tokens (`\uE200..\uE202`)
 /// so formulas, links, citations, chart widgets, and CJK bold render cleanly.
@@ -28,6 +31,9 @@ String preprocessMarkdownForDisplay(String raw) {
 
   // 0d. Strip any remaining stray OpenAI PUA delimiter glyphs (\uE200-\uE20F)
   s = s.replaceAll(RegExp('[\uE200-\uE20F]'), '');
+
+  // 0e. ChatGPT interactive input fallback text -> sleek inline indicator
+  s = s.replaceAll('[Input value unavailable]', '`⌨️ 交互输入项（网页端可编辑）`');
 
   // 1. Convert \[ ... \] display math blocks into clean formatted formula blocks
   s = s.replaceAllMapped(RegExp(r'\\\[\s*([\s\S]*?)\s*\\\]'), (m) {
@@ -94,7 +100,6 @@ String _formatGenUiWidget(String jsonStr) {
 
 String _prettyLatex(String input) {
   var expr = input.trim();
-  // Unwrap \boxed{...} and \text{...}
   for (var i = 0; i < 3; i++) {
     expr = expr.replaceAllMapped(
         RegExp(r'\\(?:boxed|text|mathrm|mathbf)\{([^{}]*)\}'),
@@ -193,4 +198,862 @@ MarkdownStyleSheet codexMarkdownStyleSheet({double fontSize = 15.0}) {
       decoration: TextDecoration.underline,
     ),
   );
+}
+
+// ============================================================
+// Structured Rich Block Parser (SVG / Native Chart / Slider / Markdown)
+// ============================================================
+
+enum RichBlockKind { markdown, svg, chart, slider }
+
+class RichBlock {
+  final RichBlockKind kind;
+  final String text;
+  final Map<String, dynamic>? payload;
+
+  const RichBlock(this.kind, this.text, {this.payload});
+}
+
+/// Splits raw AI/ChatGPT text into ordered native render blocks:
+/// - `svg` (fenced ```svg or standalone `<svg ...>...</svg>`)
+/// - `chart` (ChatGPT `\uE200genui\uE202{"charts_widget_v2":...}\uE201`)
+/// - `slider` (ChatGPT interactive `> **Slider** ...` fallback blockquote)
+/// - `markdown` (everything else, preprocessed cleanly)
+List<RichBlock> parseRichMarkdownBlocks(String raw) {
+  if (raw.isEmpty) return const [];
+
+  final combined = RegExp(
+    // 1. Fenced svg block: ```svg ... ```
+    r'(```(?:svg|xml)\s*\n(<svg[\s\S]*?</svg>)\s*\n```)'
+    // 2. Standalone inline <svg ...>...</svg>
+    r'|(<svg\b[^>]*>[\s\S]*?</svg>)'
+    // 3. ChatGPT genui chart widget token
+    r'|(\uE200genui\uE202([^\uE201]*)\uE201)'
+    // 4. ChatGPT interactive Slider fallback blockquote
+    r'|((?:^|\n)(?:>[ \t]*\*\*Slider\*\*[^\n]*(?:\n>[ \t]*[^\n]*)*))',
+    caseSensitive: false,
+  );
+
+  final blocks = <RichBlock>[];
+  int cursor = 0;
+
+  void addMarkdown(String segment) {
+    final processed = preprocessMarkdownForDisplay(segment).trim();
+    if (processed.isNotEmpty) {
+      blocks.add(RichBlock(RichBlockKind.markdown, processed));
+    }
+  }
+
+  for (final m in combined.allMatches(raw)) {
+    if (m.start > cursor) {
+      addMarkdown(raw.substring(cursor, m.start));
+    }
+    if (m.group(2) != null) {
+      // Fenced SVG
+      blocks.add(RichBlock(RichBlockKind.svg, m.group(2)!.trim()));
+    } else if (m.group(3) != null) {
+      // Inline SVG
+      blocks.add(RichBlock(RichBlockKind.svg, m.group(3)!.trim()));
+    } else if (m.group(5) != null) {
+      // GenUI chart widget
+      final parsed = _parseChartPayload(m.group(5)!);
+      if (parsed != null) {
+        blocks.add(RichBlock(RichBlockKind.chart, '', payload: parsed));
+      } else {
+        addMarkdown(m.group(0)!);
+      }
+    } else if (m.group(6) != null) {
+      // ChatGPT interactive Slider blockquote
+      final sliderPayload = _parseSliderBlock(m.group(6)!);
+      if (sliderPayload != null) {
+        blocks.add(RichBlock(RichBlockKind.slider, '', payload: sliderPayload));
+      } else {
+        addMarkdown(m.group(0)!);
+      }
+    }
+    cursor = m.end;
+  }
+
+  if (cursor < raw.length) {
+    addMarkdown(raw.substring(cursor));
+  }
+
+  return blocks;
+}
+
+Map<String, dynamic>? _parseChartPayload(String jsonStr) {
+  try {
+    final obj = jsonDecode(jsonStr);
+    if (obj is Map && obj['charts_widget_v2'] is Map) {
+      final content = obj['charts_widget_v2']['content'];
+      if (content is Map) {
+        final series = ((content['series'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        final data = ((content['data'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        if (series.isNotEmpty && data.isNotEmpty) {
+          return {
+            'chartType': (content['chartType'] ?? 'line').toString(),
+            'xKey': (content['xKey'] ?? 'x').toString(),
+            'series': series,
+            'data': data,
+          };
+        }
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+Map<String, dynamic>? _parseSliderBlock(String raw) {
+  final lines = raw
+      .split('\n')
+      .map((l) => l.replaceFirst(RegExp(r'^\s*>\s?'), '').trim())
+      .where((l) => l.isNotEmpty)
+      .toList();
+  double? minVal;
+  double? maxVal;
+  double step = 1;
+  final labels = <String>[];
+
+  for (final l in lines) {
+    final rangeMatch = RegExp(
+      r'\*\*Range:\*\*\s*(-?\d+(?:\.\d+)?)\s+to\s+(-?\d+(?:\.\d+)?)',
+      caseSensitive: false,
+    ).firstMatch(l);
+    if (rangeMatch != null) {
+      minVal = double.tryParse(rangeMatch.group(1)!);
+      maxVal = double.tryParse(rangeMatch.group(2)!);
+      continue;
+    }
+    final stepMatch = RegExp(
+      r'\*\*Step:\*\*\s*(-?\d+(?:\.\d+)?)',
+      caseSensitive: false,
+    ).firstMatch(l);
+    if (stepMatch != null) {
+      step = double.tryParse(stepMatch.group(1)!) ?? 1;
+      continue;
+    }
+    final scaleMatch = RegExp(
+      r'\*\*Scale labels:\*\*\s*(.+)$',
+      caseSensitive: false,
+    ).firstMatch(l);
+    if (scaleMatch != null) {
+      final parts = scaleMatch.group(1)!.split('·');
+      for (final p in parts) {
+        final t = p.trim();
+        if (t.isNotEmpty) {
+          final arrow = t.split('—');
+          labels.add(arrow.length > 1 ? arrow.last.trim() : t);
+        }
+      }
+    }
+  }
+
+  if (minVal == null || maxVal == null || maxVal <= minVal) return null;
+  return {
+    'min': minVal,
+    'max': maxVal,
+    'step': step <= 0 ? 1.0 : step,
+    'labels': labels,
+  };
+}
+
+/// Sanitizes SVG markup for crisp dark-mode rendering via `flutter_svg`.
+String prepareSvgForDarkTheme(String svg) {
+  var out = svg.trim();
+  // Replace CSS currentColor with bright off-white for dark canvas
+  out = out.replaceAll('currentColor', '#F4F4F5');
+  // Strip any script tags defensively
+  out = out.replaceAll(RegExp(r'<script[\s\S]*?</script>', caseSensitive: false), '');
+  return out;
+}
+
+// ============================================================
+// RichMarkdownView — Unified Drop-In Widget
+// ============================================================
+
+class RichMarkdownView extends StatelessWidget {
+  final String data;
+  final double fontSize;
+  final bool selectable;
+  final bool isStreaming;
+  final void Function(String text, String? href, String title)? onTapLink;
+  final VoidCallback? onOpenWeb;
+
+  const RichMarkdownView({
+    super.key,
+    required this.data,
+    this.fontSize = 15.0,
+    this.selectable = true,
+    this.isStreaming = false,
+    this.onTapLink,
+    this.onOpenWeb,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final text = isStreaming ? '$data▍' : data;
+    final blocks = parseRichMarkdownBlocks(text);
+    if (blocks.isEmpty) return const SizedBox.shrink();
+
+    // Fast path: single markdown block
+    if (blocks.length == 1 && blocks.first.kind == RichBlockKind.markdown) {
+      return MarkdownBody(
+        data: blocks.first.text,
+        selectable: selectable,
+        styleSheet: codexMarkdownStyleSheet(fontSize: fontSize),
+        onTapLink: onTapLink,
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (int i = 0; i < blocks.length; i++) ...[
+          if (i > 0) const SizedBox(height: 10),
+          _buildBlock(blocks[i]),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildBlock(RichBlock b) {
+    switch (b.kind) {
+      case RichBlockKind.markdown:
+        return MarkdownBody(
+          data: b.text,
+          selectable: selectable,
+          styleSheet: codexMarkdownStyleSheet(fontSize: fontSize),
+          onTapLink: onTapLink,
+        );
+      case RichBlockKind.svg:
+        return _NativeSvgCard(svgCode: b.text);
+      case RichBlockKind.chart:
+        return _NativeChartCard(
+          payload: b.payload!,
+          onOpenWeb: onOpenWeb,
+        );
+      case RichBlockKind.slider:
+        return _NativeSliderCard(
+          payload: b.payload!,
+          onOpenWeb: onOpenWeb,
+        );
+    }
+  }
+}
+
+// ============================================================
+// 1. Native Vector SVG Card
+// ============================================================
+
+class _NativeSvgCard extends StatefulWidget {
+  final String svgCode;
+  const _NativeSvgCard({required this.svgCode});
+
+  @override
+  State<_NativeSvgCard> createState() => _NativeSvgCardState();
+}
+
+class _NativeSvgCardState extends State<_NativeSvgCard> {
+  bool _showCode = false;
+
+  Size? _parseIntrinsicSize(String svg) {
+    final vb = RegExp(
+      r'viewBox\s*=\s*"\s*[\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)\s*"',
+      caseSensitive: false,
+    ).firstMatch(svg);
+    double? w;
+    double? h;
+    if (vb != null) {
+      w = double.tryParse(vb.group(1)!);
+      h = double.tryParse(vb.group(2)!);
+    }
+    final wAttr = RegExp(r'\bwidth\s*=\s*"([\d.]+)(?:px)?"').firstMatch(svg);
+    final hAttr = RegExp(r'\bheight\s*=\s*"([\d.]+)(?:px)?"').firstMatch(svg);
+    final explicitW = wAttr != null ? double.tryParse(wAttr.group(1)!) : null;
+    final explicitH = hAttr != null ? double.tryParse(hAttr.group(1)!) : null;
+    if (explicitW != null && explicitH != null) {
+      return Size(explicitW, explicitH);
+    }
+    if (w != null && h != null && w > 0 && h > 0) {
+      if (explicitW != null) {
+        return Size(explicitW, explicitW * (h / w));
+      }
+      return Size(w, h);
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cleaned = prepareSvgForDarkTheme(widget.svgCode);
+    final intrinsic = _parseIntrinsicSize(cleaned);
+    final isCompact =
+        intrinsic != null && intrinsic.width <= 140 && intrinsic.height <= 140;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFF141418),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFF27272A)),
+      ),
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.auto_awesome_mosaic_outlined,
+                  size: 14, color: Color(0xFF60A5FA)),
+              const SizedBox(width: 6),
+              const Text(
+                'SVG 矢量图',
+                style: TextStyle(
+                  color: Color(0xFF8E8E93),
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const Spacer(),
+              InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () => setState(() => _showCode = !_showCode),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  child: Text(
+                    _showCode ? '看图形' : '源码',
+                    style: const TextStyle(
+                      color: Color(0xFF93C5FD),
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () {
+                  Clipboard.setData(ClipboardData(text: widget.svgCode));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('已复制 SVG 代码'),
+                      duration: Duration(milliseconds: 1200),
+                    ),
+                  );
+                },
+                child: const Padding(
+                  padding: EdgeInsets.all(3),
+                  child: Icon(Icons.copy_rounded,
+                      size: 13.5, color: Color(0xFF8E8E93)),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (_showCode)
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0C0C0E),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: SelectableText(
+                widget.svgCode,
+                style: const TextStyle(
+                  color: Color(0xFFD4D4D8),
+                  fontFamily: 'monospace',
+                  fontSize: 11.5,
+                ),
+              ),
+            )
+          else
+            Center(
+              child: isCompact
+                  ? SizedBox(
+                      width: intrinsic.width.clamp(72.0, 140.0),
+                      height: intrinsic.height.clamp(56.0, 140.0),
+                      child: SvgPicture.string(
+                        cleaned,
+                        fit: BoxFit.contain,
+                        placeholderBuilder: (_) => const SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      ),
+                    )
+                  : ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 280),
+                      child: AspectRatio(
+                        aspectRatio: (intrinsic != null && intrinsic.height > 0)
+                            ? (intrinsic.width / intrinsic.height)
+                                .clamp(0.7, 3.2)
+                            : 1.8,
+                        child: SvgPicture.string(
+                          cleaned,
+                          fit: BoxFit.contain,
+                        ),
+                      ),
+                    ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================
+// 2. Native Flutter Line / Bar Chart Card (charts_widget_v2)
+// ============================================================
+
+class _NativeChartCard extends StatefulWidget {
+  final Map<String, dynamic> payload;
+  final VoidCallback? onOpenWeb;
+
+  const _NativeChartCard({required this.payload, this.onOpenWeb});
+
+  @override
+  State<_NativeChartCard> createState() => _NativeChartCardState();
+}
+
+class _NativeChartCardState extends State<_NativeChartCard> {
+  bool _showTable = false;
+
+  static const _palette = <Color>[
+    Color(0xFF60A5FA), // blue
+    Color(0xFFF59E0B), // amber
+    Color(0xFF34D399), // emerald
+    Color(0xFFF472B6), // pink
+    Color(0xFFA78BFA), // violet
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final chartType = (widget.payload['chartType'] ?? 'line').toString();
+    final xKey = (widget.payload['xKey'] ?? 'x').toString();
+    final series = (widget.payload['series'] as List)
+        .whereType<Map<String, dynamic>>()
+        .toList();
+    final data = (widget.payload['data'] as List)
+        .whereType<Map<String, dynamic>>()
+        .toList();
+
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFF141418),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFF27272A)),
+      ),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.show_chart_rounded,
+                  size: 15, color: Color(0xFF60A5FA)),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Wrap(
+                  spacing: 10,
+                  runSpacing: 4,
+                  children: [
+                    for (int i = 0; i < series.length; i++)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: _palette[i % _palette.length],
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            (series[i]['label'] ?? series[i]['dataKey'] ?? '')
+                                .toString(),
+                            style: const TextStyle(
+                              color: Color(0xFFD4D4D8),
+                              fontSize: 11.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
+              ),
+              InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () => setState(() => _showTable = !_showTable),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  child: Text(
+                    _showTable ? '图表' : '数据表',
+                    style: const TextStyle(
+                      color: Color(0xFF93C5FD),
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (!_showTable)
+            SizedBox(
+              height: 180,
+              child: CustomPaint(
+                painter: _LineBarChartPainter(
+                  chartType: chartType,
+                  xKey: xKey,
+                  series: series,
+                  data: data,
+                  palette: _palette,
+                ),
+              ),
+            )
+          else
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: DataTable(
+                headingRowHeight: 32,
+                dataRowMinHeight: 28,
+                dataRowMaxHeight: 32,
+                columnSpacing: 16,
+                horizontalMargin: 8,
+                columns: [
+                  DataColumn(
+                    label: Text(xKey,
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600)),
+                  ),
+                  for (final s in series)
+                    DataColumn(
+                      label: Text(
+                        (s['label'] ?? s['dataKey'] ?? '').toString(),
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                ],
+                rows: [
+                  for (final row in data)
+                    DataRow(cells: [
+                      DataCell(Text(
+                        (row[xKey] ?? '').toString(),
+                        style: const TextStyle(
+                            color: Color(0xFFD4D4D8), fontSize: 11.5),
+                      )),
+                      for (final s in series)
+                        DataCell(Text(
+                          row[s['dataKey']] != null
+                              ? '${s['valuePrefix'] ?? ''}${row[s['dataKey']]}'
+                              : '-',
+                          style: const TextStyle(
+                              color: Color(0xFFF4F4F5), fontSize: 11.5),
+                        )),
+                    ]),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LineBarChartPainter extends CustomPainter {
+  final String chartType;
+  final String xKey;
+  final List<Map<String, dynamic>> series;
+  final List<Map<String, dynamic>> data;
+  final List<Color> palette;
+
+  _LineBarChartPainter({
+    required this.chartType,
+    required this.xKey,
+    required this.series,
+    required this.data,
+    required this.palette,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const padL = 44.0;
+    const padR = 12.0;
+    const padT = 10.0;
+    const padB = 26.0;
+    final chartW = (size.width - padL - padR).clamp(20.0, 2000.0);
+    final chartH = (size.height - padT - padB).clamp(20.0, 2000.0);
+
+    double minY = double.infinity;
+    double maxY = double.negativeInfinity;
+    String yPrefix = '';
+    for (final s in series) {
+      final dk = s['dataKey']?.toString() ?? '';
+      if (yPrefix.isEmpty && s['valuePrefix'] != null) {
+        yPrefix = s['valuePrefix'].toString();
+      }
+      for (final row in data) {
+        final v = (row[dk] as num?)?.toDouble();
+        if (v != null) {
+          if (v < minY) minY = v;
+          if (v > maxY) maxY = v;
+        }
+      }
+    }
+    if (!minY.isFinite || !maxY.isFinite) return;
+    if ((maxY - minY).abs() < 1e-6) {
+      minY -= 1;
+      maxY += 1;
+    } else {
+      final pad = (maxY - minY) * 0.1;
+      minY -= pad;
+      maxY += pad;
+    }
+
+    final gridPaint = Paint()
+      ..color = const Color(0xFF27272A)
+      ..strokeWidth = 0.8;
+
+    // Horizontal grid lines + Y-axis labels
+    const ticks = 4;
+    for (int i = 0; i <= ticks; i++) {
+      final t = i / ticks;
+      final y = padT + chartH * (1 - t);
+      canvas.drawLine(Offset(padL, y), Offset(padL + chartW, y), gridPaint);
+      final val = minY + (maxY - minY) * t;
+      final label = '$yPrefix${val.abs() >= 100 ? val.toStringAsFixed(0) : val.toStringAsFixed(1)}';
+      final tp = TextPainter(
+        text: TextSpan(
+          text: label,
+          style: const TextStyle(color: Color(0xFF71717A), fontSize: 10),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout(maxWidth: padL - 4);
+      tp.paint(canvas, Offset(padL - tp.width - 6, y - tp.height / 2));
+    }
+
+    // X-axis labels (up to 5 evenly spaced)
+    final n = data.length;
+    final step = math.max(1, (n / 4).ceil());
+    for (int i = 0; i < n; i += step) {
+      final x = n <= 1 ? padL + chartW / 2 : padL + chartW * (i / (n - 1));
+      final rawX = (data[i][xKey] ?? '').toString();
+      final shortX = rawX.length > 8 ? rawX.substring(0, 8) : rawX;
+      final tp = TextPainter(
+        text: TextSpan(
+          text: shortX,
+          style: const TextStyle(color: Color(0xFF71717A), fontSize: 10),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final dx = (x - tp.width / 2).clamp(padL, padL + chartW - tp.width);
+      tp.paint(canvas, Offset(dx, padT + chartH + 6));
+    }
+
+    // Plot each series
+    for (int si = 0; si < series.length; si++) {
+      final dk = series[si]['dataKey']?.toString() ?? '';
+      final color = palette[si % palette.length];
+      final linePaint = Paint()
+        ..color = color
+        ..strokeWidth = 2.2
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+      final dotPaint = Paint()
+        ..color = color
+        ..style = PaintingStyle.fill;
+
+      if (chartType == 'bar') {
+        final groupW = chartW / math.max(1, n);
+        final barW = (groupW * 0.7 / math.max(1, series.length)).clamp(4.0, 22.0);
+        for (int i = 0; i < n; i++) {
+          final v = (data[i][dk] as num?)?.toDouble();
+          if (v == null) continue;
+          final norm = (v - minY) / (maxY - minY);
+          final h = chartH * norm;
+          final x = padL + i * groupW + (groupW - barW * series.length) / 2 + si * barW;
+          final rect = RRect.fromRectAndRadius(
+            Rect.fromLTWH(x, padT + chartH - h, barW - 1.5, h),
+            const Radius.circular(3),
+          );
+          canvas.drawRRect(rect, dotPaint);
+        }
+      } else {
+        final path = Path();
+        final points = <Offset>[];
+        for (int i = 0; i < n; i++) {
+          final v = (data[i][dk] as num?)?.toDouble();
+          if (v == null) continue;
+          final x = n <= 1 ? padL + chartW / 2 : padL + chartW * (i / (n - 1));
+          final y = padT + chartH * (1 - (v - minY) / (maxY - minY));
+          final pt = Offset(x, y);
+          if (points.isEmpty) {
+            path.moveTo(pt.dx, pt.dy);
+          } else {
+            path.lineTo(pt.dx, pt.dy);
+          }
+          points.add(pt);
+        }
+        if (points.length >= 2) {
+          canvas.drawPath(path, linePaint);
+        }
+        if (points.length <= 24) {
+          for (final pt in points) {
+            canvas.drawCircle(pt, 3.0, dotPaint);
+          }
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _LineBarChartPainter oldDelegate) =>
+      oldDelegate.data != data || oldDelegate.series != series;
+}
+
+// ============================================================
+// 3. Native Interactive-Style Slider Card (ChatGPT Widget Fallback)
+// ============================================================
+
+class _NativeSliderCard extends StatefulWidget {
+  final Map<String, dynamic> payload;
+  final VoidCallback? onOpenWeb;
+
+  const _NativeSliderCard({required this.payload, this.onOpenWeb});
+
+  @override
+  State<_NativeSliderCard> createState() => _NativeSliderCardState();
+}
+
+class _NativeSliderCardState extends State<_NativeSliderCard> {
+  late double _value;
+
+  @override
+  void initState() {
+    super.initState();
+    final min = (widget.payload['min'] as num).toDouble();
+    final max = (widget.payload['max'] as num).toDouble();
+    _value = (min + max) / 2;
+  }
+
+  String _fmt(double v) =>
+      v == v.roundToDouble() ? v.toInt().toString() : v.toStringAsFixed(1);
+
+  @override
+  Widget build(BuildContext context) {
+    final min = (widget.payload['min'] as num).toDouble();
+    final max = (widget.payload['max'] as num).toDouble();
+    final step = (widget.payload['step'] as num).toDouble();
+    final labels = ((widget.payload['labels'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toList();
+    final divisions =
+        step > 0 && ((max - min) / step).round() <= 200
+            ? ((max - min) / step).round()
+            : null;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFF141418),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFF27272A)),
+      ),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.tune_rounded,
+                  size: 15, color: Color(0xFF34D399)),
+              const SizedBox(width: 6),
+              Text(
+                '滑块预览：${_fmt(_value)}',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '范围 ${_fmt(min)} ~ ${_fmt(max)}',
+                style: const TextStyle(
+                  color: Color(0xFF71717A),
+                  fontSize: 11,
+                ),
+              ),
+              if (widget.onOpenWeb != null) ...[
+                const SizedBox(width: 8),
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: widget.onOpenWeb,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF10B981).withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Text(
+                      '网页交互',
+                      style: TextStyle(
+                        color: Color(0xFF34D399),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              activeTrackColor: const Color(0xFF34D399),
+              inactiveTrackColor: const Color(0xFF27272A),
+              thumbColor: const Color(0xFF6EE7B7),
+              overlayColor: const Color(0xFF34D399).withValues(alpha: 0.16),
+              trackHeight: 3,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+            ),
+            child: Slider(
+              value: _value.clamp(min, max),
+              min: min,
+              max: max,
+              divisions: divisions,
+              onChanged: (v) => setState(() => _value = v),
+            ),
+          ),
+          if (labels.isNotEmpty)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: labels
+                  .map((l) => Text(
+                        l,
+                        style: const TextStyle(
+                          color: Color(0xFF71717A),
+                          fontSize: 10.5,
+                        ),
+                      ))
+                  .toList(),
+            ),
+        ],
+      ),
+    );
+  }
 }

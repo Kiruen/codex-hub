@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/codex_models.dart';
 import '../services/codex_client.dart';
@@ -516,12 +515,17 @@ class _HomeScreenState extends State<HomeScreen> {
                                               height: 1.48,
                                             ),
                                           )
-                                        : MarkdownBody(
-                                            data: preprocessMarkdownForDisplay(
-                                                text),
+                                        : RichMarkdownView(
+                                            data: text,
+                                            fontSize: 14.2,
                                             selectable: true,
-                                            styleSheet: codexMarkdownStyleSheet(
-                                                fontSize: 14.2),
+                                            onOpenWeb: () {
+                                              launchUrl(
+                                                Uri.parse(
+                                                    'https://chatgpt.com/c/$convId'),
+                                                mode: LaunchMode.inAppBrowserView,
+                                              );
+                                            },
                                             onTapLink: (label, href, _) {
                                               if (href != null &&
                                                   href.startsWith('http')) {

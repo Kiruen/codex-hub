@@ -347,5 +347,53 @@ void main() {
       client.dispose();
       client2.dispose();
     });
+
+    test('parseRichMarkdownBlocks extracts SVG, Chart, Slider, and cleans Input fallback', () {
+      const sample = '''
+## 综合评分
+```svg
+<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="40" stroke="currentColor" fill="none"/></svg>
+```
+\uE200genui\uE202{"charts_widget_v2":{"content":{"chartType":"line","xKey":"date","series":[{"dataKey":"price","label":"收盘价","valuePrefix":"\$"}],"data":[{"date":"11/19","price":97.17},{"date":"11/20","price":88.91}]}}}\uE201
+假设年化借券费率 (%)
+[Input value unavailable]
+
+> **Slider**
+>
+> Current value unavailable.
+>
+> **Range:** 60 to 220
+>
+> **Step:** 1
+>
+> **Scale labels:** 60 — \$60 · 140 — \$140 · 220 — \$220
+''';
+      final blocks = parseRichMarkdownBlocks(sample);
+      expect(blocks.any((b) => b.kind == RichBlockKind.svg), true);
+      expect(blocks.any((b) => b.kind == RichBlockKind.chart), true);
+      expect(blocks.any((b) => b.kind == RichBlockKind.slider), true);
+
+      final svgBlock = blocks.firstWhere((b) => b.kind == RichBlockKind.svg);
+      final darkSvg = prepareSvgForDarkTheme(svgBlock.text);
+      expect(darkSvg.contains('currentColor'), false);
+      expect(darkSvg.contains('#F4F4F5'), true);
+
+      final chartBlock = blocks.firstWhere((b) => b.kind == RichBlockKind.chart);
+      expect(chartBlock.payload?['chartType'], 'line');
+      expect((chartBlock.payload?['data'] as List).length, 2);
+
+      final sliderBlock = blocks.firstWhere((b) => b.kind == RichBlockKind.slider);
+      expect(sliderBlock.payload?['min'], 60);
+      expect(sliderBlock.payload?['max'], 220);
+      expect(sliderBlock.payload?['step'], 1);
+      expect((sliderBlock.payload?['labels'] as List).length, 3);
+
+      final mdText = blocks
+          .where((b) => b.kind == RichBlockKind.markdown)
+          .map((b) => b.text)
+          .join('\n');
+      expect(mdText.contains('[Input value unavailable]'), false);
+      expect(mdText.contains('交互输入项'), true);
+    });
   });
 }
