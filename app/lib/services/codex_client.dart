@@ -1,0 +1,1193 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../models/codex_models.dart';
+import '../models/meta_models.dart';
+
+const String kDefaultDirectUrl = String.fromEnvironment(
+  'CODEX_DIRECT_URL',
+  defaultValue: 'ws://100.64.0.1:17880/ws',
+);
+const String kDefaultRelayUrl = String.fromEnvironment(
+  'CODEX_RELAY_URL',
+  defaultValue: 'wss://relay.example.com/codex-relay/ws/client',
+);
+const String kDefaultToken = String.fromEnvironment(
+  'CODEX_TOKEN',
+  defaultValue: '',
+);
+const String kDefaultDirectUrlsCsv = String.fromEnvironment(
+  'CODEX_DIRECT_URLS',
+  defaultValue: '',
+);
+
+List<String> get kDefaultDirectEndpoints {
+  if (kDefaultDirectUrlsCsv.trim().isNotEmpty) {
+    return kDefaultDirectUrlsCsv
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+  }
+  return [kDefaultDirectUrl];
+}
+
+typedef ThreadEventHandler = void Function(
+    String hostId, String threadId, Map<String, dynamic> event);
+
+class _SocketLink {
+  final String key; // direct url or 'relay'
+  final bool isDirect;
+  WebSocket? ws;
+  StreamSubscription? sub;
+  Timer? reconnectTimer;
+  Timer? pingTimer;
+  DateTime? pingSentAt;
+  int retryMs = 500;
+  int? rttMs;
+  bool connected = false;
+  bool connecting = false;
+  String? hostId; // populated for direct links after welcome/snapshot
+  String? lastError;
+
+  _SocketLink({required this.key, required this.isDirect});
+}
+
+class HostProjectRef {
+  final String hostId;
+  final String hostName;
+  final CodexProject project;
+
+  const HostProjectRef({
+    required this.hostId,
+    required this.hostName,
+    required this.project,
+  });
+
+  String get key => '$hostId::${project.id}';
+}
+
+class CodexClient extends ChangeNotifier {
+  static const _kDirectUrls = 'codex_direct_urls_v2';
+  static const _kRelayUrl = 'codex_relay_url';
+  static const _kToken = 'codex_token';
+  static const _kMode = 'codex_mode';
+  static const _kCache = 'codex_hosts_cache_v1';
+  static const _kMetaCache = 'codex_meta_cache_v1';
+  static const _kUnreadBaseline = 'codex_unread_baseline_v1';
+
+  List<String> directUrls = List<String>.from(kDefaultDirectEndpoints);
+  String relayUrl = kDefaultRelayUrl;
+  String token = kDefaultToken;
+  ConnectionMode mode = ConnectionMode.auto;
+
+  String? lastError;
+  bool initialized = false;
+  bool demoMode = const bool.fromEnvironment('CODEX_DEMO', defaultValue: false);
+
+  final Map<String, CodexHost> hosts = {};
+  final Map<String, ThreadMeta> threadMeta = {};
+  final Map<String, ProjectMeta> projectMeta = {};
+  final Map<String, HostMeta> hostMeta = {};
+  int unreadBaselineTs = 0;
+  final Map<String, _SocketLink> _directLinks = {};
+  final _SocketLink _relayLink = _SocketLink(key: 'relay', isDirect: false);
+
+  final Map<String, Completer<Map<String, dynamic>>> _pending = {};
+  final Set<ThreadEventHandler> _eventListeners = {};
+  final Map<String, Uint8List?> _mediaCache = {};
+  final Map<String, Future<Uint8List?>> _mediaInFlight = {};
+
+  int _reqSerial = 0;
+  int _gen = 0;
+  bool _disposed = false;
+
+  String? _activeSubHostId;
+  String? _activeSubThreadId;
+
+  String get directUrl => directUrls.isNotEmpty ? directUrls.first : kDefaultDirectUrl;
+
+  bool get isConnected =>
+      _directLinks.values.any((l) => l.connected) || _relayLink.connected;
+
+  ActiveTransport get transport {
+    if (_directLinks.values.any((l) => l.connected)) {
+      return ActiveTransport.direct;
+    }
+    if (_relayLink.connected) return ActiveTransport.relay;
+    if (_directLinks.values.any((l) => l.connecting) || _relayLink.connecting) {
+      return ActiveTransport.connecting;
+    }
+    return ActiveTransport.disconnected;
+  }
+
+  int? get rttMs {
+    final directRtts = _directLinks.values
+        .where((l) => l.connected && l.rttMs != null)
+        .map((l) => l.rttMs!)
+        .toList();
+    if (directRtts.isNotEmpty) {
+      directRtts.sort();
+      return directRtts.first;
+    }
+    return _relayLink.rttMs;
+  }
+
+  void setDemoMode(bool enabled) {
+    if (demoMode == enabled) return;
+    demoMode = enabled;
+    if (demoMode) {
+      _closeAll();
+      _loadDemoData();
+      notifyListeners();
+    } else {
+      hosts.clear();
+      notifyListeners();
+      unawaited(init());
+    }
+  }
+
+  void _loadDemoData() {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    hosts.clear();
+    hostMeta['studio-pc'] = const HostMeta(alias: 'Studio-PC', colorHex: '#34D399');
+    hostMeta['cloud-gpu'] = const HostMeta(alias: 'Cloud-GPU', colorHex: '#A78BFA');
+
+    hosts['studio-pc'] = CodexHost(
+      id: 'studio-pc',
+      name: 'Studio-PC',
+      online: true,
+      projects: const [
+        CodexProject(id: 'p-atlas', name: 'Atlas', path: '/workspace/atlas', pinned: true, order: 0),
+        CodexProject(id: 'p-hub', name: 'Codex Hub', path: '/workspace/codex-hub', order: 1),
+        CodexProject(id: 'p-docs', name: 'Design System', path: '/workspace/design', order: 2),
+      ],
+      threads: {
+        'd-1': CodexThread(
+          id: 'd-1',
+          hostId: 'studio-pc',
+          title: '重构 WebSocket 多机持久连接池',
+          preview: '支持多台主机同时保持直连并自动降级中转',
+          cwd: '/workspace/codex-hub',
+          projectId: 'p-hub',
+          pinned: true,
+          status: 'active',
+          updatedAt: now - 45,
+          createdAt: now - 3600,
+        ),
+        'd-2': CodexThread(
+          id: 'd-2',
+          hostId: 'studio-pc',
+          title: '优化 SQLite FTS5 全文检索延迟',
+          preview: '将查询耗时从 180ms 降至 12ms',
+          cwd: '/workspace/atlas',
+          projectId: 'p-atlas',
+          pinned: false,
+          status: 'idle',
+          updatedAt: now - 420,
+          createdAt: now - 7200,
+        ),
+        'd-3': CodexThread(
+          id: 'd-3',
+          hostId: 'studio-pc',
+          title: '完善暗黑模式 Markdown 表格与代码块样式',
+          preview: '支持长按复制和代码高亮',
+          cwd: '/workspace/design',
+          projectId: 'p-docs',
+          pinned: false,
+          status: 'idle',
+          updatedAt: now - 90000,
+          createdAt: now - 100000,
+        ),
+      },
+    );
+
+    hosts['cloud-gpu'] = CodexHost(
+      id: 'cloud-gpu',
+      name: 'Cloud-GPU',
+      online: true,
+      projects: const [
+        CodexProject(id: 'p-atlas', name: 'Atlas', path: '/srv/atlas-inference', order: 0),
+        CodexProject(id: 'p-pulse', name: 'Pulse', path: '/srv/pulse-worker', order: 1),
+      ],
+      threads: {
+        'd-4': CodexThread(
+          id: 'd-4',
+          hostId: 'cloud-gpu',
+          title: '排查 TensorRT FP16 推理显存波动',
+          preview: '对比 batch=4 与 batch=8 吞吐表现',
+          cwd: '/srv/atlas-inference',
+          projectId: 'p-atlas',
+          pinned: false,
+          status: 'idle',
+          updatedAt: now - 180,
+          createdAt: now - 5400,
+        ),
+        'd-5': CodexThread(
+          id: 'd-5',
+          hostId: 'cloud-gpu',
+          title: '新增异步任务队列监控面板',
+          preview: '接入 Prometheus 指标与告警阈值',
+          cwd: '/srv/pulse-worker',
+          projectId: 'p-pulse',
+          pinned: false,
+          status: 'idle',
+          updatedAt: now - 250000,
+          createdAt: now - 300000,
+        ),
+      },
+    );
+
+    threadMeta['studio-pc::d-1'] = ThreadMeta(
+      tags: const ['重要', '架构'],
+      note: '多观察端并发压测已通过，准备发版',
+      pinned: true,
+      forceUnread: true,
+    );
+    threadMeta['cloud-gpu::d-4'] = const ThreadMeta(
+      tags: ['生产'],
+      forceUnread: true,
+    );
+  }
+
+  ActiveTransport transportForHost(String hostId) {
+    if (demoMode) return ActiveTransport.direct;
+    for (final l in _directLinks.values) {
+      if (l.connected && l.hostId == hostId) return ActiveTransport.direct;
+    }
+    if (_relayLink.connected && (hosts[hostId]?.online ?? false)) {
+      return ActiveTransport.relay;
+    }
+    return ActiveTransport.disconnected;
+  }
+
+  int? rttForHost(String hostId) {
+    if (demoMode) return hostId == 'studio-pc' ? 8 : 14;
+    for (final l in _directLinks.values) {
+      if (l.connected && l.hostId == hostId) return l.rttMs;
+    }
+    return _relayLink.connected ? _relayLink.rttMs : null;
+  }
+
+  List<CodexHost> get hostList => hosts.values.toList();
+
+  List<HostProjectRef> get allHostProjects {
+    final list = <HostProjectRef>[];
+    for (final h in hosts.values) {
+      for (final p in h.projects) {
+        list.add(HostProjectRef(hostId: h.id, hostName: h.name, project: p));
+      }
+    }
+    list.sort((a, b) {
+      final pa = getProjectMeta(a.hostId, a.project.id).pinned ?? a.project.pinned;
+      final pb = getProjectMeta(b.hostId, b.project.id).pinned ?? b.project.pinned;
+      if (pa != pb) return pb ? 1 : -1;
+      return a.project.order.compareTo(b.project.order);
+    });
+    return list;
+  }
+
+  List<CodexProject> get allProjects {
+    final list = <CodexProject>[];
+    for (final h in hosts.values) {
+      list.addAll(h.projects);
+    }
+    return list;
+  }
+
+  CodexProject? findProjectForHost(String hostId, String? projectId) {
+    if (projectId == null) return null;
+    final h = hosts[hostId];
+    if (h != null) {
+      for (final p in h.projects) {
+        if (p.id == projectId) return p;
+      }
+    }
+    return findProject(projectId);
+  }
+
+  String hostShortLabel(String hostId) {
+    final hm = hostMeta[hostId];
+    if (hm?.alias != null && hm!.alias!.trim().isNotEmpty) return hm.alias!.trim();
+    final name = hosts[hostId]?.name ?? hostId;
+    return defaultHostShortName(hostId, name);
+  }
+
+  Color hostColor(String hostId) {
+    return parseHexColor(hostMeta[hostId]?.colorHex, hostId);
+  }
+
+  String threadMetaKey(String hostId, String threadId) => '$hostId::$threadId';
+  String projectMetaKey(String hostId, String projectId) => '$hostId::$projectId';
+
+  ThreadMeta getThreadMeta(String hostId, String threadId) =>
+      threadMeta[threadMetaKey(hostId, threadId)] ?? const ThreadMeta();
+
+  ProjectMeta getProjectMeta(String hostId, String projectId) =>
+      projectMeta[projectMetaKey(hostId, projectId)] ?? const ProjectMeta();
+
+  bool isThreadUnread(CodexThread t) {
+    final m = getThreadMeta(t.hostId, t.id);
+    if (m.hidden) return false;
+    if (m.forceUnread) return true;
+    final ts = t.updatedAt > 1000000000000 ? t.updatedAt ~/ 1000 : t.updatedAt;
+    if (m.lastReadAt != null) return ts > m.lastReadAt!;
+    return unreadBaselineTs > 0 && ts > unreadBaselineTs;
+  }
+
+  Set<String> get allUserTags {
+    final tags = <String>{};
+    for (final m in threadMeta.values) {
+      tags.addAll(m.tags);
+    }
+    for (final m in projectMeta.values) {
+      tags.addAll(m.tags);
+    }
+    return tags;
+  }
+
+  void _sendMetaPatch(String scope, String key, Map<String, dynamic> patch) {
+    if (_relayLink.connected) {
+      _sendRaw(_relayLink, {
+        'type': 'meta.patch',
+        'scope': scope,
+        'key': key,
+        'patch': patch,
+      });
+    }
+  }
+
+  Future<void> _persistMeta() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final payload = {
+        'threads': threadMeta.map((k, v) => MapEntry(k, v.toJson())),
+        'projects': projectMeta.map((k, v) => MapEntry(k, v.toJson())),
+        'hosts': hostMeta.map((k, v) => MapEntry(k, v.toJson())),
+      };
+      await prefs.setString(_kMetaCache, jsonEncode(payload));
+    } catch (_) {}
+  }
+
+  void updateThreadMeta(String hostId, String threadId, ThreadMeta next) {
+    final key = threadMetaKey(hostId, threadId);
+    threadMeta[key] = next;
+    _persistMeta();
+    _sendMetaPatch('threads', key, {
+      'alias': next.alias,
+      'note': next.note,
+      'tags': next.tags,
+      'pinned': next.pinned,
+      'hidden': next.hidden,
+      'lastReadAt': next.lastReadAt,
+      'forceUnread': next.forceUnread,
+    });
+    notifyListeners();
+  }
+
+  void updateProjectMeta(String hostId, String projectId, ProjectMeta next) {
+    final key = projectMetaKey(hostId, projectId);
+    projectMeta[key] = next;
+    _persistMeta();
+    _sendMetaPatch('projects', key, {
+      'alias': next.alias,
+      'note': next.note,
+      'tags': next.tags,
+      'pinned': next.pinned,
+    });
+    notifyListeners();
+  }
+
+  void updateHostMeta(String hostId, HostMeta next) {
+    hostMeta[hostId] = next;
+    _persistMeta();
+    _sendMetaPatch('hosts', hostId, next.toJson());
+    notifyListeners();
+  }
+
+  void markThreadRead(CodexThread t) {
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final ts = t.updatedAt > 1000000000000 ? t.updatedAt ~/ 1000 : t.updatedAt;
+    final cur = getThreadMeta(t.hostId, t.id);
+    final nextReadAt = ts > nowSec ? ts : nowSec;
+    if (!cur.forceUnread && (cur.lastReadAt ?? 0) >= nextReadAt) return;
+    updateThreadMeta(
+      t.hostId,
+      t.id,
+      cur.copyWith(lastReadAt: nextReadAt, forceUnread: false),
+    );
+  }
+
+  void toggleThreadUnread(CodexThread t) {
+    final cur = getThreadMeta(t.hostId, t.id);
+    if (isThreadUnread(t)) {
+      markThreadRead(t);
+    } else {
+      updateThreadMeta(t.hostId, t.id, cur.copyWith(forceUnread: true));
+    }
+  }
+
+  void markAllRead({String? hostId, String? projectId}) {
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    for (final t in allThreads) {
+      if (hostId != null && t.hostId != hostId) continue;
+      if (projectId != null && t.projectId != projectId) continue;
+      if (isThreadUnread(t)) {
+        final cur = getThreadMeta(t.hostId, t.id);
+        final ts = t.updatedAt > 1000000000000 ? t.updatedAt ~/ 1000 : t.updatedAt;
+        final nextReadAt = ts > nowSec ? ts : nowSec;
+        final key = threadMetaKey(t.hostId, t.id);
+        final next = cur.copyWith(lastReadAt: nextReadAt, forceUnread: false);
+        threadMeta[key] = next;
+        _sendMetaPatch('threads', key, {
+          'lastReadAt': nextReadAt,
+          'forceUnread': false,
+        });
+      }
+    }
+    _persistMeta();
+    notifyListeners();
+  }
+
+  List<CodexThread> get allThreads {
+    final list = <CodexThread>[];
+    for (final h in hosts.values) {
+      list.addAll(h.threads.values);
+    }
+    list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return list;
+  }
+
+  CodexProject? findProject(String? projectId) {
+    if (projectId == null) return null;
+    for (final h in hosts.values) {
+      for (final p in h.projects) {
+        if (p.id == projectId) return p;
+      }
+    }
+    return null;
+  }
+
+  String? get defaultHostId {
+    for (final h in hosts.values) {
+      if (h.online) return h.id;
+    }
+    return hosts.isNotEmpty ? hosts.keys.first : null;
+  }
+
+  void addThreadEventListener(ThreadEventHandler handler) {
+    _eventListeners.add(handler);
+  }
+
+  void removeThreadEventListener(ThreadEventHandler handler) {
+    _eventListeners.remove(handler);
+  }
+
+  Future<void> init() async {
+    final prefs = await SharedPreferences.getInstance();
+    final savedUrls = prefs.getStringList(_kDirectUrls);
+    if (savedUrls != null && savedUrls.isNotEmpty) {
+      directUrls = savedUrls;
+    }
+    relayUrl = prefs.getString(_kRelayUrl) ?? kDefaultRelayUrl;
+    final savedToken = prefs.getString(_kToken);
+    if (savedToken != null && savedToken.isNotEmpty) {
+      token = savedToken;
+    }
+    mode = ConnectionMode.fromString(prefs.getString(_kMode));
+
+    final cached = prefs.getString(_kCache);
+    if (cached != null && cached.isNotEmpty) {
+      try {
+        final list = jsonDecode(cached) as List;
+        for (final item in list) {
+          if (item is Map) {
+            final host = CodexHost.fromJson(Map<String, dynamic>.from(item));
+            hosts[host.id] = host;
+          }
+        }
+      } catch (_) {}
+    }
+
+    unreadBaselineTs = prefs.getInt(_kUnreadBaseline) ?? 0;
+    if (unreadBaselineTs == 0) {
+      unreadBaselineTs = (DateTime.now().millisecondsSinceEpoch ~/ 1000) - 3600;
+      await prefs.setInt(_kUnreadBaseline, unreadBaselineTs);
+    }
+
+    final metaStr = prefs.getString(_kMetaCache);
+    if (metaStr != null && metaStr.isNotEmpty) {
+      try {
+        _applyMetaSnapshot(jsonDecode(metaStr) as Map<String, dynamic>);
+      } catch (_) {}
+    }
+
+    initialized = true;
+    notifyListeners();
+    unawaited(connect());
+  }
+
+  void _applyMetaSnapshot(Map<String, dynamic> data) {
+    final tMap = data['threads'];
+    if (tMap is Map) {
+      for (final e in tMap.entries) {
+        if (e.value is Map) {
+          threadMeta[e.key.toString()] =
+              ThreadMeta.fromJson(Map<String, dynamic>.from(e.value as Map));
+        }
+      }
+    }
+    final pMap = data['projects'];
+    if (pMap is Map) {
+      for (final e in pMap.entries) {
+        if (e.value is Map) {
+          projectMeta[e.key.toString()] =
+              ProjectMeta.fromJson(Map<String, dynamic>.from(e.value as Map));
+        }
+      }
+    }
+    final hMap = data['hosts'];
+    if (hMap is Map) {
+      for (final e in hMap.entries) {
+        if (e.value is Map) {
+          hostMeta[e.key.toString()] =
+              HostMeta.fromJson(Map<String, dynamic>.from(e.value as Map));
+        }
+      }
+    }
+  }
+
+  Future<void> updateSettings({
+    String? newDirectUrl,
+    List<String>? newDirectUrls,
+    String? newRelayUrl,
+    String? newToken,
+    ConnectionMode? newMode,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (newDirectUrls != null && newDirectUrls.isNotEmpty) {
+      directUrls = newDirectUrls.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+      await prefs.setStringList(_kDirectUrls, directUrls);
+    } else if (newDirectUrl != null && newDirectUrl.trim().isNotEmpty) {
+      final trimmed = newDirectUrl.trim();
+      if (!directUrls.contains(trimmed)) {
+        directUrls = [trimmed, ...directUrls];
+      }
+      await prefs.setStringList(_kDirectUrls, directUrls);
+    }
+    if (newRelayUrl != null && newRelayUrl.trim().isNotEmpty) {
+      relayUrl = newRelayUrl.trim();
+      await prefs.setString(_kRelayUrl, relayUrl);
+    }
+    if (newToken != null && newToken.trim().isNotEmpty) {
+      token = newToken.trim();
+      await prefs.setString(_kToken, token);
+    }
+    if (newMode != null) {
+      mode = newMode;
+      await prefs.setString(_kMode, mode.name);
+    }
+    notifyListeners();
+    await reconnectNow();
+  }
+
+  Future<void> setMode(ConnectionMode newMode) async {
+    if (mode == newMode && isConnected) return;
+    await updateSettings(newMode: newMode);
+  }
+
+  Future<void> reconnectNow() async {
+    _closeAll();
+    await connect();
+  }
+
+  void _closeLink(_SocketLink link) {
+    link.reconnectTimer?.cancel();
+    link.pingTimer?.cancel();
+    link.sub?.cancel();
+    link.sub = null;
+    try {
+      link.ws?.close();
+    } catch (_) {}
+    link.ws = null;
+    link.connected = false;
+    link.connecting = false;
+    link.rttMs = null;
+  }
+
+  void _closeAll() {
+    _gen++;
+    for (final l in _directLinks.values) {
+      _closeLink(l);
+    }
+    _directLinks.clear();
+    _closeLink(_relayLink);
+    for (final c in _pending.values) {
+      if (!c.isCompleted) c.completeError(Exception('连接已重置'));
+    }
+    _pending.clear();
+  }
+
+  Future<WebSocket> _dial(String url, Duration timeout) async {
+    final client = HttpClient()..connectionTimeout = timeout;
+    try {
+      final ws = await WebSocket.connect(
+        url,
+        headers: {'Authorization': 'Bearer $token'},
+        customClient: client,
+      ).timeout(timeout);
+      ws.pingInterval = const Duration(seconds: 15);
+      return ws;
+    } catch (e) {
+      client.close(force: true);
+      rethrow;
+    }
+  }
+
+  Future<void> connect() async {
+    if (_disposed) return;
+    if (token.isEmpty) {
+      lastError = '请先配置访问令牌';
+      notifyListeners();
+      return;
+    }
+    final gen = _gen;
+
+    // 1. In auto or direct mode: keep persistent Direct WebSockets open to ALL configured hosts!
+    if (mode == ConnectionMode.auto || mode == ConnectionMode.direct) {
+      for (final url in directUrls) {
+        final link = _directLinks.putIfAbsent(
+            url, () => _SocketLink(key: url, isDirect: true));
+        if (!link.connected && !link.connecting) {
+          unawaited(_connectLink(link, url, gen, const Duration(milliseconds: 2200)));
+        }
+      }
+    }
+
+    // 2. In auto or relay mode: keep 1.15 Relay connected as instant fallback & multi-host aggregator!
+    if (mode == ConnectionMode.auto || mode == ConnectionMode.relay) {
+      if (!_relayLink.connected && !_relayLink.connecting) {
+        unawaited(_connectLink(_relayLink, relayUrl, gen, const Duration(milliseconds: 5000)));
+      }
+    }
+  }
+
+  Future<void> _connectLink(
+      _SocketLink link, String url, int gen, Duration timeout) async {
+    if (_disposed || gen != _gen) return;
+    link.reconnectTimer?.cancel();
+    link.connecting = true;
+    notifyListeners();
+
+    try {
+      final ws = await _dial(url, timeout);
+      if (_disposed || gen != _gen) {
+        try {
+          ws.close();
+        } catch (_) {}
+        return;
+      }
+      link.ws = ws;
+      link.connected = true;
+      link.connecting = false;
+      link.retryMs = 500;
+      link.lastError = null;
+      lastError = null;
+      notifyListeners();
+
+      link.sub = ws.listen(
+        (data) => _handleMessage(link, data),
+        onError: (err) {
+          if (gen != _gen) return;
+          link.lastError = err.toString();
+          _onLinkClosed(link, url, gen, timeout);
+        },
+        onDone: () {
+          if (gen != _gen) return;
+          _onLinkClosed(link, url, gen, timeout);
+        },
+        cancelOnError: true,
+      );
+
+      _sendPing(link);
+      link.pingTimer?.cancel();
+      link.pingTimer =
+          Timer.periodic(const Duration(seconds: 12), (_) => _sendPing(link));
+    } catch (e) {
+      if (_disposed || gen != _gen) return;
+      link.connected = false;
+      link.connecting = false;
+      link.lastError = e.toString();
+      if (!isConnected) lastError = e.toString();
+      notifyListeners();
+      _scheduleLinkReconnect(link, url, gen, timeout);
+    }
+  }
+
+  void _onLinkClosed(_SocketLink link, String url, int gen, Duration timeout) {
+    link.pingTimer?.cancel();
+    link.ws = null;
+    link.sub = null;
+    link.connected = false;
+    link.connecting = false;
+    link.rttMs = null;
+    notifyListeners();
+    _scheduleLinkReconnect(link, url, gen, timeout);
+  }
+
+  void _scheduleLinkReconnect(
+      _SocketLink link, String url, int gen, Duration timeout) {
+    if (_disposed || gen != _gen) return;
+    link.reconnectTimer?.cancel();
+    final delay = link.retryMs;
+    link.retryMs = (link.retryMs * 2).clamp(500, 12000);
+    link.reconnectTimer = Timer(Duration(milliseconds: delay), () {
+      if (!_disposed && gen == _gen) {
+        unawaited(_connectLink(link, url, gen, timeout));
+      }
+    });
+  }
+
+  void _sendRaw(_SocketLink link, Map<String, dynamic> packet) {
+    final ws = link.ws;
+    if (ws == null || ws.readyState != WebSocket.open) return;
+    ws.add(jsonEncode(packet));
+  }
+
+  void _sendPing(_SocketLink link) {
+    link.pingSentAt = DateTime.now();
+    _sendRaw(link, {'type': 'ping', 'ts': link.pingSentAt!.millisecondsSinceEpoch});
+  }
+
+  _SocketLink? _pickLinkForHost(String hostId) {
+    // Always prefer the persistent Direct Tailscale link for this specific host!
+    if (mode != ConnectionMode.relay) {
+      for (final l in _directLinks.values) {
+        if (l.connected && l.hostId == hostId) return l;
+      }
+    }
+    if (mode != ConnectionMode.direct && _relayLink.connected) {
+      return _relayLink;
+    }
+    for (final l in _directLinks.values) {
+      if (l.connected) return l;
+    }
+    return null;
+  }
+
+  void _handleMessage(_SocketLink link, dynamic raw) {
+    if (raw is! String) return;
+    Map<String, dynamic> msg;
+    try {
+      msg = jsonDecode(raw) as Map<String, dynamic>;
+    } catch (_) {
+      return;
+    }
+
+    final type = msg['type'];
+    if (type == 'pong') {
+      if (link.pingSentAt != null) {
+        link.rttMs = DateTime.now().difference(link.pingSentAt!).inMilliseconds;
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (type == 'welcome') {
+      if (link.isDirect && msg['hostId'] != null) {
+        link.hostId = msg['hostId'].toString();
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (type == 'meta.snapshot' && msg['meta'] is Map) {
+      _applyMetaSnapshot(Map<String, dynamic>.from(msg['meta'] as Map));
+      _persistMeta();
+      notifyListeners();
+      return;
+    }
+
+    if (type == 'meta.patch') {
+      final scope = msg['scope']?.toString();
+      final key = msg['key']?.toString();
+      final val = msg['value'];
+      if (key != null && key.isNotEmpty) {
+        if (scope == 'threads') {
+          if (val is Map) {
+            threadMeta[key] = ThreadMeta.fromJson(Map<String, dynamic>.from(val));
+          } else {
+            threadMeta.remove(key);
+          }
+        } else if (scope == 'projects') {
+          if (val is Map) {
+            projectMeta[key] = ProjectMeta.fromJson(Map<String, dynamic>.from(val));
+          } else {
+            projectMeta.remove(key);
+          }
+        } else if (scope == 'hosts') {
+          if (val is Map) {
+            hostMeta[key] = HostMeta.fromJson(Map<String, dynamic>.from(val));
+          } else {
+            hostMeta.remove(key);
+          }
+        }
+        _persistMeta();
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (type == 'snapshot') {
+      final incoming = (msg['hosts'] as List?) ?? const [];
+      for (final h in incoming) {
+        if (h is Map) {
+          final parsed = CodexHost.fromJson(Map<String, dynamic>.from(h));
+          if (link.isDirect) link.hostId = parsed.id;
+          // Direct link is authoritative; relay fills in any host not currently on direct
+          final hasDirect = _directLinks.values
+              .any((l) => l.connected && l.hostId == parsed.id);
+          if (link.isDirect || !hasDirect || !hosts.containsKey(parsed.id)) {
+            hosts[parsed.id] = parsed;
+          }
+        }
+      }
+      _persistCache();
+      notifyListeners();
+
+      if (_activeSubHostId != null &&
+          _activeSubThreadId != null &&
+          (link.isDirect ? link.hostId == _activeSubHostId : true)) {
+        unawaited(request(_activeSubHostId!, 'thread.subscribe',
+                {'threadId': _activeSubThreadId})
+            .catchError((_) => <String, dynamic>{}));
+      }
+      return;
+    }
+
+    if (type == 'host.status') {
+      final hostId = (msg['hostId'] ?? '').toString();
+      final hasDirect =
+          _directLinks.values.any((l) => l.connected && l.hostId == hostId);
+      if (!link.isDirect && hasDirect) return; // direct link still alive
+      final existing = hosts[hostId];
+      if (existing != null) {
+        hosts[hostId] = CodexHost(
+          id: existing.id,
+          name: (msg['hostName'] ?? existing.name).toString(),
+          online: msg['online'] == true,
+          projects: existing.projects,
+          threads: existing.threads,
+        );
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (type == 'catalog.patch') {
+      final hostId = (msg['hostId'] ?? link.hostId ?? defaultHostId ?? 'default').toString();
+      final hasDirect =
+          _directLinks.values.any((l) => l.connected && l.hostId == hostId);
+      if (!link.isDirect && hasDirect) return; // avoid duplicate patches when direct is active
+      final existing = hosts[hostId] ??
+          CodexHost(
+            id: hostId,
+            name: (msg['hostName'] ?? hostId).toString(),
+            online: msg['online'] != false,
+            projects: [],
+            threads: {},
+          );
+      final projects = msg['projects'] is List
+          ? (msg['projects'] as List)
+              .whereType<Map>()
+              .map((e) => CodexProject.fromJson(Map<String, dynamic>.from(e)))
+              .toList()
+          : existing.projects;
+      final threads = Map<String, CodexThread>.from(existing.threads);
+      for (final rawT in (msg['upsert'] as List?) ?? const []) {
+        if (rawT is Map) {
+          final t = CodexThread.fromJson(Map<String, dynamic>.from(rawT), hostId);
+          threads[t.id] = t;
+        }
+      }
+      for (final rid in (msg['remove'] as List?) ?? const []) {
+        threads.remove(rid.toString());
+      }
+      hosts[hostId] = CodexHost(
+        id: hostId,
+        name: (msg['hostName'] ?? existing.name).toString(),
+        online: msg['online'] != false,
+        projects: projects,
+        threads: threads,
+      );
+      _persistCache();
+      notifyListeners();
+      return;
+    }
+
+    if (type == 'response') {
+      final id = msg['id']?.toString();
+      final completer = id != null ? _pending.remove(id) : null;
+      if (completer != null && !completer.isCompleted) {
+        if (msg['error'] != null) {
+          completer.completeError(Exception(msg['error'].toString()));
+        } else {
+          final res = msg['result'];
+          completer.complete(
+              res is Map ? Map<String, dynamic>.from(res) : <String, dynamic>{});
+        }
+      }
+      return;
+    }
+
+    if (type == 'event') {
+      final hostId = (msg['hostId'] ?? link.hostId ?? defaultHostId ?? '').toString();
+      final threadId = (msg['threadId'] ?? '').toString();
+      final event = msg['event'];
+      if (event is Map) {
+        final ev = Map<String, dynamic>.from(event);
+        if (ev['kind'] == 'status' && hosts[hostId]?.threads[threadId] != null) {
+          hosts[hostId]!.threads[threadId] = hosts[hostId]!
+              .threads[threadId]!
+              .copyWith(status: ev['status']?.toString());
+          notifyListeners();
+        }
+        for (final listener in List<ThreadEventHandler>.from(_eventListeners)) {
+          listener(hostId, threadId, ev);
+        }
+      }
+    }
+  }
+
+  Future<void> _persistCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final data = hosts.values.map((h) => h.toJson()).toList();
+      await prefs.setString(_kCache, jsonEncode(data));
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>> request(
+    String hostId,
+    String method,
+    Map<String, dynamic> params, {
+    Duration timeout = const Duration(seconds: 25),
+  }) async {
+    final link = _pickLinkForHost(hostId);
+    if (link == null || !link.connected) {
+      throw Exception('目标主机当前未连接');
+    }
+    final id = 'r${++_reqSerial}';
+    final completer = Completer<Map<String, dynamic>>();
+    _pending[id] = completer;
+    _sendRaw(link, {
+      'type': 'request',
+      'id': id,
+      'hostId': hostId,
+      'method': method,
+      'params': params,
+    });
+    try {
+      return await completer.future.timeout(timeout);
+    } on TimeoutException {
+      _pending.remove(id);
+      throw Exception('请求超时，请检查网络连接');
+    }
+  }
+
+  Future<ThreadSnapshotData> subscribeThread(
+      String hostId, String threadId) async {
+    if (demoMode) {
+      final t = hosts[hostId]?.threads[threadId];
+      return ThreadSnapshotData(
+        threadId: threadId,
+        hostId: hostId,
+        title: t?.title ?? 'Demo 会话',
+        cwd: t?.cwd ?? '/workspace/demo',
+        projectId: t?.projectId,
+        status: t?.status ?? 'idle',
+        more: false,
+        before: null,
+        items: const [
+          ChatItem(
+            id: 'demo-u1',
+            kind: 'user',
+            text: '帮我把多台主机的连接改成持久连接池，切换机器时不要断开已有连接。',
+            status: 'completed',
+            annotations: ['当前切主机时会断开旧 WebSocket 再重连，存在约 150ms 抖动'],
+          ),
+          ChatItem(
+            id: 'demo-t1',
+            kind: 'tool',
+            title: '命令 · flutter analyze && dart test',
+            text: '命令 · flutter analyze && dart test',
+            detail: '退出码 0',
+            status: 'completed',
+          ),
+          ChatItem(
+            id: 'demo-a1',
+            kind: 'assistant',
+            text:
+                '已完成 **多主机持久连接池** 改造：\n\n- 每台主机独立维持 Tailscale 直连 WebSocket，互不干扰\n- 顶部切换机器仅切换视图上下文（0ms 响应）\n- 单机直连异常时自动无缝降级到中转通道\n\n```dart\nfinal link = _pickLinkForHost(hostId);\n// 优先走该主机专属直连，离线时自动回退中转\n```\n\n接下来你希望先推进哪一项？\n- 保持当前配置并打包发布\n- 继续补充多观察端压测脚本',
+            status: 'completed',
+          ),
+        ],
+      );
+    }
+    _activeSubHostId = hostId;
+    _activeSubThreadId = threadId;
+    final res = await request(hostId, 'thread.subscribe', {'threadId': threadId});
+    final t = Map<String, dynamic>.from(res['thread'] as Map);
+    final items = ((t['items'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => ChatItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    final prompts = ((t['prompts'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => PromptRequest.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    return ThreadSnapshotData(
+      threadId: (t['id'] ?? threadId).toString(),
+      hostId: (t['hostId'] ?? hostId).toString(),
+      title: (t['title'] ?? '未命名会话').toString(),
+      cwd: (t['cwd'] ?? '').toString(),
+      projectId: t['projectId']?.toString(),
+      status: (t['status'] ?? 'idle').toString(),
+      items: items,
+      prompts: prompts,
+      more: t['more'] == true,
+      before: (t['before'] is num) ? (t['before'] as num).toInt() : null,
+    );
+  }
+
+  Future<void> unsubscribeThread(String hostId, String threadId) async {
+    if (_activeSubThreadId == threadId) {
+      _activeSubHostId = null;
+      _activeSubThreadId = null;
+    }
+    if (!isConnected) return;
+    try {
+      await request(hostId, 'thread.unsubscribe', {'threadId': threadId},
+          timeout: const Duration(seconds: 5));
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>> loadOlder(
+      String hostId, String threadId, int before) async {
+    return request(hostId, 'thread.older', {
+      'threadId': threadId,
+      'before': before,
+    });
+  }
+
+  Future<Uint8List?> readMedia(String hostId, String path) {
+    final key = '$hostId::$path';
+    if (_mediaCache.containsKey(key)) return Future.value(_mediaCache[key]);
+    if (_mediaInFlight.containsKey(key)) return _mediaInFlight[key]!;
+    final fut = () async {
+      try {
+        final res = await request(hostId, 'media.read', {'path': path},
+            timeout: const Duration(seconds: 20));
+        if (res['missing'] == true || res['dataBase64'] == null) {
+          _mediaCache[key] = null;
+          return null;
+        }
+        final bytes = base64Decode(res['dataBase64'].toString());
+        if (_mediaCache.length > 80) {
+          _mediaCache.remove(_mediaCache.keys.first);
+        }
+        _mediaCache[key] = bytes;
+        return bytes;
+      } catch (_) {
+        return null;
+      } finally {
+        _mediaInFlight.remove(key);
+      }
+    }();
+    _mediaInFlight[key] = fut;
+    return fut;
+  }
+
+  List<Map<String, dynamic>> _encodeAttachments(
+      List<PendingAttachment> attachments) {
+    return attachments
+        .map((a) => {
+              'kind': a.kind,
+              'name': a.name,
+              'mime': a.mime,
+              'dataBase64': base64Encode(a.bytes),
+            })
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> sendMessage(
+    String hostId,
+    String threadId,
+    String text, {
+    List<PendingAttachment> attachments = const [],
+  }) async {
+    final messageId =
+        'm-${DateTime.now().microsecondsSinceEpoch}-${_reqSerial + 1}';
+    return request(
+      hostId,
+      'thread.send',
+      {
+        'threadId': threadId,
+        'text': text,
+        'messageId': messageId,
+        if (attachments.isNotEmpty)
+          'attachments': _encodeAttachments(attachments),
+      },
+      timeout: const Duration(seconds: 40),
+    );
+  }
+
+  Future<Map<String, dynamic>> startThread(
+    String hostId,
+    String cwd,
+    String text, {
+    List<PendingAttachment> attachments = const [],
+  }) async {
+    final messageId =
+        'm-${DateTime.now().microsecondsSinceEpoch}-${_reqSerial + 1}';
+    return request(
+      hostId,
+      'thread.start',
+      {
+        'cwd': cwd,
+        'text': text,
+        'messageId': messageId,
+        if (attachments.isNotEmpty)
+          'attachments': _encodeAttachments(attachments),
+      },
+      timeout: const Duration(seconds: 40),
+    );
+  }
+
+  Future<void> respondPrompt(
+      String hostId, String promptId, Map<String, dynamic> result) async {
+    await request(hostId, 'thread.respondPrompt', {
+      'promptId': promptId,
+      'result': result,
+    });
+  }
+
+  Future<Map<String, dynamic>> readTextFile(String hostId, String path) async {
+    return request(hostId, 'file.read', {'path': path},
+        timeout: const Duration(seconds: 15));
+  }
+
+  Future<void> interruptThread(String hostId, String threadId) async {
+    await request(hostId, 'thread.interrupt', {'threadId': threadId});
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _closeAll();
+    super.dispose();
+  }
+}

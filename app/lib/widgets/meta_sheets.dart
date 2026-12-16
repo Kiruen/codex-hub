@@ -1,0 +1,561 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../models/codex_models.dart';
+import '../services/codex_client.dart';
+
+const List<String> kPresetTags = ['重要', '待跟进', '生产', '排障', '灵感', '归档'];
+
+class ThreadActionSheet extends StatefulWidget {
+  final CodexClient client;
+  final CodexThread thread;
+
+  const ThreadActionSheet({
+    super.key,
+    required this.client,
+    required this.thread,
+  });
+
+  @override
+  State<ThreadActionSheet> createState() => _ThreadActionSheetState();
+}
+
+class _ThreadActionSheetState extends State<ThreadActionSheet> {
+  late final TextEditingController _aliasCtrl;
+  late final TextEditingController _noteCtrl;
+  late final TextEditingController _tagCtrl;
+  late List<String> _tags;
+  late bool _pinned;
+  late bool _hidden;
+
+  @override
+  void initState() {
+    super.initState();
+    final meta = widget.client.getThreadMeta(widget.thread.hostId, widget.thread.id);
+    _aliasCtrl = TextEditingController(text: meta.alias ?? '');
+    _noteCtrl = TextEditingController(text: meta.note ?? '');
+    _tagCtrl = TextEditingController();
+    _tags = List<String>.from(meta.tags);
+    _pinned = meta.pinned ?? widget.thread.pinned;
+    _hidden = meta.hidden;
+  }
+
+  @override
+  void dispose() {
+    _aliasCtrl.dispose();
+    _noteCtrl.dispose();
+    _tagCtrl.dispose();
+    super.dispose();
+  }
+
+  void _addTag(String raw) {
+    final t = raw.trim().replaceFirst(RegExp(r'^#+'), '');
+    if (t.isEmpty || _tags.contains(t)) return;
+    HapticFeedback.selectionClick();
+    setState(() => _tags.add(t));
+    _tagCtrl.clear();
+  }
+
+  void _save() {
+    HapticFeedback.mediumImpact();
+    final cur = widget.client.getThreadMeta(widget.thread.hostId, widget.thread.id);
+    final alias = _aliasCtrl.text.trim();
+    final note = _noteCtrl.text.trim();
+    widget.client.updateThreadMeta(
+      widget.thread.hostId,
+      widget.thread.id,
+      cur.copyWith(
+        alias: alias.isEmpty ? null : alias,
+        clearAlias: alias.isEmpty,
+        note: note.isEmpty ? null : note,
+        clearNote: note.isEmpty,
+        tags: _tags,
+        pinned: _pinned,
+        hidden: _hidden,
+      ),
+    );
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.client;
+    final t = widget.thread;
+    final isUnread = c.isThreadUnread(t);
+    final hostColor = c.hostColor(t.hostId);
+    final hostLabel = c.hostShortLabel(t.hostId);
+    final proj = c.findProjectForHost(t.hostId, t.projectId);
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+
+    return Container(
+      decoration: const BoxDecoration(
+        color: Color(0xFF141417),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      padding: EdgeInsets.fromLTRB(20, 12, 20, 18 + bottomInset),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF3A3A3C),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              t.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(color: hostColor, shape: BoxShape.circle),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '${proj?.name ?? "未分组"} · $hostLabel',
+                  style: const TextStyle(color: Color(0xFF8E8E93), fontSize: 12.5),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _actionChip(
+                  icon: _pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                  label: _pinned ? '已置顶' : '置顶',
+                  active: _pinned,
+                  onTap: () => setState(() => _pinned = !_pinned),
+                ),
+                _actionChip(
+                  icon: isUnread
+                      ? Icons.mark_chat_read_outlined
+                      : Icons.mark_chat_unread_outlined,
+                  label: isUnread ? '标为已读' : '标为未读',
+                  active: isUnread,
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    c.toggleThreadUnread(t);
+                    setState(() {});
+                  },
+                ),
+                _actionChip(
+                  icon: _hidden
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                  label: _hidden ? '取消隐藏' : '本地隐藏',
+                  active: _hidden,
+                  onTap: () => setState(() => _hidden = !_hidden),
+                ),
+                _actionChip(
+                  icon: Icons.copy_rounded,
+                  label: '复制标题',
+                  onTap: () {
+                    Clipboard.setData(ClipboardData(text: t.title));
+                    HapticFeedback.selectionClick();
+                    Navigator.pop(context);
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            _field('自定义别名（独立显示，不影响 Codex）', _aliasCtrl, '留空则显示原标题'),
+            const SizedBox(height: 10),
+            _field('备注 / 备忘（可被搜索检索）', _noteCtrl, '记录进展、待办或关键词…',
+                maxLines: 2),
+            const SizedBox(height: 12),
+            const Text(
+              '标签索引',
+              style: TextStyle(color: Color(0xFF8E8E93), fontSize: 12),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                ...kPresetTags.map((tag) {
+                  final selected = _tags.contains(tag);
+                  return GestureDetector(
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        if (selected) {
+                          _tags.remove(tag);
+                        } else {
+                          _tags.add(tag);
+                        }
+                      });
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? const Color(0xFF312E81)
+                            : const Color(0xFF1F1F24),
+                        borderRadius: BorderRadius.circular(99),
+                        border: Border.all(
+                          color: selected
+                              ? const Color(0xFFA5B4FC)
+                              : const Color(0xFF2E2E34),
+                          width: 0.8,
+                        ),
+                      ),
+                      child: Text(
+                        '#$tag',
+                        style: TextStyle(
+                          color: selected
+                              ? const Color(0xFFE0E7FF)
+                              : const Color(0xFFA1A1AA),
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+                ..._tags
+                    .where((tag) => !kPresetTags.contains(tag))
+                    .map((tag) => GestureDetector(
+                          onTap: () => setState(() => _tags.remove(tag)),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF312E81),
+                              borderRadius: BorderRadius.circular(99),
+                            ),
+                            child: Text(
+                              '#$tag ×',
+                              style: const TextStyle(
+                                color: Color(0xFFE0E7FF),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        )),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _tagCtrl,
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    decoration: InputDecoration(
+                      hintText: '添加自定义标签…',
+                      hintStyle:
+                          const TextStyle(color: Color(0xFF71717A), fontSize: 13),
+                      filled: true,
+                      fillColor: const Color(0xFF1C1C20),
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                    onSubmitted: _addTag,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: () => _addTag(_tagCtrl.text),
+                  style: TextButton.styleFrom(
+                    foregroundColor: const Color(0xFFA5B4FC),
+                    backgroundColor: const Color(0xFF1F1F24),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 10),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                  ),
+                  child: const Text('添加'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: _save,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.white,
+                  foregroundColor: Colors.black,
+                  padding: const EdgeInsets.symmetric(vertical: 13),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14)),
+                ),
+                child: const Text('保存标记',
+                    style: TextStyle(fontWeight: FontWeight.w600)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class ProjectActionSheet extends StatefulWidget {
+  final CodexClient client;
+  final HostProjectRef projectRef;
+
+  const ProjectActionSheet({
+    super.key,
+    required this.client,
+    required this.projectRef,
+  });
+
+  @override
+  State<ProjectActionSheet> createState() => _ProjectActionSheetState();
+}
+
+class _ProjectActionSheetState extends State<ProjectActionSheet> {
+  late final TextEditingController _aliasCtrl;
+  late final TextEditingController _noteCtrl;
+  late bool _pinned;
+
+  @override
+  void initState() {
+    super.initState();
+    final meta = widget.client
+        .getProjectMeta(widget.projectRef.hostId, widget.projectRef.project.id);
+    _aliasCtrl = TextEditingController(text: meta.alias ?? '');
+    _noteCtrl = TextEditingController(text: meta.note ?? '');
+    _pinned = meta.pinned ?? widget.projectRef.project.pinned;
+  }
+
+  @override
+  void dispose() {
+    _aliasCtrl.dispose();
+    _noteCtrl.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    HapticFeedback.mediumImpact();
+    final cur = widget.client
+        .getProjectMeta(widget.projectRef.hostId, widget.projectRef.project.id);
+    final alias = _aliasCtrl.text.trim();
+    final note = _noteCtrl.text.trim();
+    widget.client.updateProjectMeta(
+      widget.projectRef.hostId,
+      widget.projectRef.project.id,
+      cur.copyWith(
+        alias: alias.isEmpty ? null : alias,
+        clearAlias: alias.isEmpty,
+        note: note.isEmpty ? null : note,
+        clearNote: note.isEmpty,
+        pinned: _pinned,
+      ),
+    );
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.client;
+    final ref = widget.projectRef;
+    final hostColor = c.hostColor(ref.hostId);
+    final hostLabel = c.hostShortLabel(ref.hostId);
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+
+    return Container(
+      decoration: const BoxDecoration(
+        color: Color(0xFF141417),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      padding: EdgeInsets.fromLTRB(20, 12, 20, 18 + bottomInset),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF3A3A3C),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                const Icon(Icons.folder_outlined,
+                    color: Colors.white, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    ref.project.name,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: hostColor.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                  child: Text(
+                    hostLabel,
+                    style: TextStyle(
+                      color: hostColor,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              ref.project.path,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Color(0xFF71717A), fontSize: 12),
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _actionChip(
+                  icon:
+                      _pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                  label: _pinned ? '已置顶项目' : '置顶项目',
+                  active: _pinned,
+                  onTap: () => setState(() => _pinned = !_pinned),
+                ),
+                _actionChip(
+                  icon: Icons.done_all_rounded,
+                  label: '该项目全部已读',
+                  onTap: () {
+                    HapticFeedback.lightImpact();
+                    c.markAllRead(hostId: ref.hostId, projectId: ref.project.id);
+                    Navigator.pop(context);
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            _field('项目自定义别名', _aliasCtrl, '如：Capable（126 主库）'),
+            const SizedBox(height: 10),
+            _field('项目备注', _noteCtrl, '记录项目用途、部署地址等…', maxLines: 2),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: _save,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.white,
+                  foregroundColor: Colors.black,
+                  padding: const EdgeInsets.symmetric(vertical: 13),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14)),
+                ),
+                child: const Text('保存项目设置',
+                    style: TextStyle(fontWeight: FontWeight.w600)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+Widget _actionChip({
+  required IconData icon,
+  required String label,
+  bool active = false,
+  required VoidCallback onTap,
+}) {
+  return GestureDetector(
+    onTap: () {
+      HapticFeedback.selectionClick();
+      onTap();
+    },
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: active ? const Color(0xFF2B2B34) : const Color(0xFF1E1E22),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: active ? const Color(0xFFA5B4FC) : const Color(0xFF2E2E34),
+          width: 0.8,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon,
+              size: 15,
+              color: active ? const Color(0xFFA5B4FC) : const Color(0xFFD4D4D8)),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: TextStyle(
+              color: active ? Colors.white : const Color(0xFFD4D4D8),
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+Widget _field(String label, TextEditingController ctrl, String hint,
+    {int maxLines = 1}) {
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(label,
+          style: const TextStyle(color: Color(0xFF8E8E93), fontSize: 12)),
+      const SizedBox(height: 5),
+      TextField(
+        controller: ctrl,
+        maxLines: maxLines,
+        style: const TextStyle(color: Colors.white, fontSize: 13.5),
+        decoration: InputDecoration(
+          hintText: hint,
+          hintStyle: const TextStyle(color: Color(0xFF636366), fontSize: 13),
+          filled: true,
+          fillColor: const Color(0xFF1C1C20),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide.none,
+          ),
+        ),
+      ),
+    ],
+  );
+}

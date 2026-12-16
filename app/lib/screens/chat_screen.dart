@@ -1,0 +1,1574 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../models/codex_models.dart';
+import '../services/codex_client.dart';
+import '../widgets/attachment_widgets.dart';
+import '../widgets/codex_spinner.dart';
+import '../widgets/connection_sheet.dart';
+import '../widgets/meta_sheets.dart';
+
+class ChatScreen extends StatefulWidget {
+  final CodexClient client;
+  final CodexThread thread;
+
+  const ChatScreen({
+    super.key,
+    required this.client,
+    required this.thread,
+  });
+
+  @override
+  State<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends State<ChatScreen> {
+  final ScrollController _scrollCtrl = ScrollController();
+  final TextEditingController _inputCtrl = TextEditingController();
+  final FocusNode _focusNode = FocusNode();
+  final ImagePicker _imagePicker = ImagePicker();
+
+  final List<ChatItem> _items = [];
+  final List<PromptRequest> _prompts = [];
+  final List<PendingAttachment> _pendingAttachments = [];
+  final Set<String> _dismissedQuestionIds = {};
+  final Set<String> _expandedTools = {};
+
+  bool _loading = true;
+  bool _loadingOlder = false;
+  bool _sending = false;
+  bool _hasMore = false;
+  int? _beforeOrdinal;
+  String _status = 'idle';
+  String _title = '';
+  String? _error;
+  bool _showScrollDown = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _title = widget.thread.title;
+    _status = widget.thread.status;
+    widget.client.addThreadEventListener(_onThreadEvent);
+    _scrollCtrl.addListener(_onScroll);
+    _loadInitial();
+  }
+
+  @override
+  void dispose() {
+    widget.client.removeThreadEventListener(_onThreadEvent);
+    unawaited(widget.client
+        .unsubscribeThread(widget.thread.hostId, widget.thread.id));
+    _scrollCtrl.dispose();
+    _inputCtrl.dispose();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  // With reverse: true, offset 0.0 IS the very bottom (newest message)!
+  void _onScroll() {
+    if (!_scrollCtrl.hasClients) return;
+    final shouldShow = _scrollCtrl.offset > 180;
+    if (shouldShow != _showScrollDown) {
+      setState(() => _showScrollDown = shouldShow);
+    }
+  }
+
+  void _scrollToLatest({bool animated = true}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scrollCtrl.hasClients) return;
+      if (animated) {
+        _scrollCtrl.animateTo(
+          0,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        );
+      } else {
+        _scrollCtrl.jumpTo(0);
+      }
+    });
+  }
+
+  Future<void> _loadInitial() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final snap = await widget.client
+          .subscribeThread(widget.thread.hostId, widget.thread.id);
+      if (!mounted) return;
+      setState(() {
+        _title = snap.title;
+        _status = snap.status;
+        _items
+          ..clear()
+          ..addAll(snap.items);
+        _prompts
+          ..clear()
+          ..addAll(snap.prompts);
+        _hasMore = snap.more;
+        _beforeOrdinal = snap.before;
+        _loading = false;
+      });
+      _scrollToLatest(animated: false);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Future<void> _loadOlder() async {
+    if (_loadingOlder || !_hasMore || _beforeOrdinal == null) return;
+    setState(() => _loadingOlder = true);
+    try {
+      final res = await widget.client
+          .loadOlder(widget.thread.hostId, widget.thread.id, _beforeOrdinal!);
+      if (!mounted) return;
+      final older = ((res['items'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => ChatItem.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+      final existingIds = _items.map((e) => e.id).toSet();
+      final uniqueOlder = older.where((e) => !existingIds.contains(e.id));
+      setState(() {
+        _items.insertAll(0, uniqueOlder);
+        _hasMore = res['more'] == true;
+        _beforeOrdinal =
+            (res['before'] is num) ? (res['before'] as num).toInt() : null;
+        _loadingOlder = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingOlder = false);
+    }
+  }
+
+  void _onThreadEvent(
+      String hostId, String threadId, Map<String, dynamic> event) {
+    if (threadId != widget.thread.id) return;
+    final kind = event['kind'];
+
+    if (kind == 'status') {
+      final next = (event['status'] ?? 'idle').toString();
+      if (mounted && next != _status) {
+        setState(() => _status = next);
+      }
+      return;
+    }
+
+    if (kind == 'prompt' && event['prompt'] is Map) {
+      final p =
+          PromptRequest.fromJson(Map<String, dynamic>.from(event['prompt'] as Map));
+      if (mounted) {
+        setState(() {
+          _prompts.removeWhere((e) => e.id == p.id);
+          _prompts.add(p);
+        });
+      }
+      return;
+    }
+
+    if (kind == 'prompt.resolved') {
+      final pid = event['promptId']?.toString();
+      if (mounted && pid != null) {
+        setState(() => _prompts.removeWhere((e) => e.id == pid));
+      }
+      return;
+    }
+
+    if (kind == 'item' && event['item'] is Map) {
+      final incoming =
+          ChatItem.fromJson(Map<String, dynamic>.from(event['item'] as Map));
+      if (!mounted) return;
+      setState(() {
+        if (incoming.kind == 'user') {
+          _items.removeWhere((e) =>
+              e.id.startsWith('local-') && e.text.trim() == incoming.text.trim());
+        }
+        final idx = _items.indexWhere((e) => e.id == incoming.id);
+        if (idx >= 0) {
+          _items[idx] = incoming;
+        } else {
+          _items.add(incoming);
+        }
+      });
+      return;
+    }
+
+    if (kind == 'delta') {
+      final itemId = (event['itemId'] ?? '').toString();
+      final delta = (event['delta'] ?? '').toString();
+      final itemKind = (event['itemKind'] ?? 'assistant').toString();
+      if (itemId.isEmpty || delta.isEmpty || !mounted) return;
+      setState(() {
+        final idx = _items.indexWhere((e) => e.id == itemId);
+        if (idx >= 0) {
+          _items[idx] = _items[idx].copyWith(
+            text: _items[idx].text + delta,
+            status: 'streaming',
+          );
+        } else {
+          _items.add(ChatItem(
+            id: itemId,
+            kind: itemKind,
+            text: delta,
+            status: 'streaming',
+          ));
+        }
+      });
+    }
+  }
+
+  String _guessMime(String name) {
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.pdf')) return 'application/pdf';
+    return 'application/octet-stream';
+  }
+
+  Future<void> _pickFromGallery() async {
+    Navigator.pop(context);
+    try {
+      final files = await _imagePicker.pickMultiImage(imageQuality: 88);
+      if (files.isEmpty || !mounted) return;
+      final added = <PendingAttachment>[];
+      for (final f in files.take(6)) {
+        final bytes = await f.readAsBytes();
+        added.add(PendingAttachment(
+          kind: 'image',
+          name: f.name,
+          mime: _guessMime(f.name),
+          bytes: bytes,
+        ));
+      }
+      if (mounted) {
+        setState(() => _pendingAttachments.addAll(added));
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = '选择图片失败: $e');
+    }
+  }
+
+  Future<void> _takePhoto() async {
+    Navigator.pop(context);
+    try {
+      final f = await _imagePicker.pickImage(
+          source: ImageSource.camera, imageQuality: 88);
+      if (f == null || !mounted) return;
+      final bytes = await f.readAsBytes();
+      if (mounted) {
+        setState(() {
+          _pendingAttachments.add(PendingAttachment(
+            kind: 'image',
+            name: f.name,
+            mime: _guessMime(f.name),
+            bytes: bytes,
+          ));
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = '拍照失败: $e');
+    }
+  }
+
+  Future<void> _pickFiles() async {
+    Navigator.pop(context);
+    try {
+      final res = await FilePicker.platform.pickFiles(
+        allowMultiple: true,
+        withData: true,
+      );
+      if (res == null || res.files.isEmpty || !mounted) return;
+      final added = <PendingAttachment>[];
+      for (final f in res.files.take(6)) {
+        List<int>? bytes = f.bytes;
+        if (bytes == null && f.path != null) {
+          bytes = await File(f.path!).readAsBytes();
+        }
+        if (bytes == null) continue;
+        if (bytes.length > 18 * 1024 * 1024) {
+          setState(() => _error = '文件 ${f.name} 超过 18MB 限制');
+          continue;
+        }
+        final mime = _guessMime(f.name);
+        final isImg = mime.startsWith('image/');
+        added.add(PendingAttachment(
+          kind: isImg ? 'image' : 'file',
+          name: f.name,
+          mime: mime,
+          bytes: bytes,
+        ));
+      }
+      if (mounted) {
+        setState(() => _pendingAttachments.addAll(added));
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = '选择文件失败: $e');
+    }
+  }
+
+  void _openAttachmentMenu() {
+    HapticFeedback.lightImpact();
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF141416),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF3A3A3C),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  _attachAction(
+                    icon: Icons.photo_library_outlined,
+                    label: '相册图片',
+                    onTap: _pickFromGallery,
+                  ),
+                  const SizedBox(width: 12),
+                  _attachAction(
+                    icon: Icons.camera_alt_outlined,
+                    label: '拍照',
+                    onTap: _takePhoto,
+                  ),
+                  const SizedBox(width: 12),
+                  _attachAction(
+                    icon: Icons.attach_file_rounded,
+                    label: '选择文件',
+                    onTap: _pickFiles,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _attachAction({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 16),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1F1F23),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            children: [
+              Icon(icon, color: Colors.white, size: 24),
+              const SizedBox(height: 8),
+              Text(
+                label,
+                style: const TextStyle(color: Color(0xFFE4E4E7), fontSize: 13),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _send([String? overrideText]) async {
+    final text = (overrideText ?? _inputCtrl.text).trim();
+    final atts = List<PendingAttachment>.from(_pendingAttachments);
+    if ((text.isEmpty && atts.isEmpty) || _sending) return;
+    HapticFeedback.lightImpact();
+    if (overrideText == null) _inputCtrl.clear();
+
+    final localId = 'local-${DateTime.now().microsecondsSinceEpoch}';
+    setState(() {
+      _sending = true;
+      _error = null;
+      _pendingAttachments.clear();
+      _items.add(ChatItem(
+        id: localId,
+        kind: 'user',
+        text: text,
+        status: 'completed',
+        attachments: atts
+            .map((a) => ChatAttachment(
+                  kind: a.kind,
+                  name: a.name,
+                  mime: a.mime,
+                  localBytes: a.isImage ? a.bytes : null,
+                ))
+            .toList(),
+      ));
+    });
+    _scrollToLatest();
+
+    try {
+      await widget.client.sendMessage(
+        widget.thread.hostId,
+        widget.thread.id,
+        text,
+        attachments: atts,
+      );
+      if (mounted) {
+        setState(() {
+          _sending = false;
+          _status = 'active';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _sending = false;
+        _items.removeWhere((item) => item.id == localId);
+        if (overrideText == null) _inputCtrl.text = text;
+        _pendingAttachments.addAll(atts);
+        _error = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Future<void> _interrupt() async {
+    HapticFeedback.mediumImpact();
+    try {
+      await widget.client
+          .interruptThread(widget.thread.hostId, widget.thread.id);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content:
+                Text('停止失败: ${e.toString().replaceFirst("Exception: ", "")}'),
+            backgroundColor: const Color(0xFF262628),
+          ),
+        );
+      }
+    }
+  }
+
+  /// Detects either a live RPC prompt OR a recent Codex choice question in the latest assistant message.
+  QuickQuestionData? _detectActiveQuestion() {
+    // 1. Live RPC prompt from Codex app-server
+    for (final p in _prompts) {
+      if (_dismissedQuestionIds.contains(p.id)) continue;
+      if (p.method == 'item/tool/requestUserInput') {
+        final qs = (p.params['questions'] as List?) ?? const [];
+        if (qs.isNotEmpty && qs.first is Map) {
+          final q0 = Map<String, dynamic>.from(qs.first as Map);
+          final qText = (q0['question'] ?? q0['prompt'] ?? '请选择或回复').toString();
+          final opts = ((q0['options'] as List?) ?? const [])
+              .map((o) => o is Map ? (o['label'] ?? o['text'] ?? '').toString() : o.toString())
+              .where((s) => s.isNotEmpty)
+              .toList();
+          return QuickQuestionData(
+            id: p.id,
+            question: qText,
+            options: opts,
+            rpcPrompt: p,
+          );
+        }
+      } else if (p.method == 'item/commandExecution/requestApproval' ||
+          p.method == 'item/fileChange/requestApproval') {
+        final cmd = p.params['command']?.toString() ?? '执行操作';
+        return QuickQuestionData(
+          id: p.id,
+          question: 'Codex 请求授权：$cmd',
+          options: const ['允许本次操作', '拒绝'],
+          rpcPrompt: p,
+        );
+      }
+    }
+
+    // 2. Structured Markdown choice question in the last assistant message (if user hasn't replied after it)
+    ChatItem? lastAssistant;
+    for (var i = _items.length - 1; i >= 0; i--) {
+      if (_items[i].kind == 'user') return null; // User already replied
+      if (_items[i].kind == 'assistant' && _items[i].text.trim().isNotEmpty) {
+        lastAssistant = _items[i];
+        break;
+      }
+    }
+    if (lastAssistant == null || _dismissedQuestionIds.contains(lastAssistant.id)) {
+      return null;
+    }
+
+    final lines = lastAssistant.text
+        .trim()
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    if (lines.length < 3) return null;
+
+    final options = <String>[];
+    var splitIdx = lines.length - 1;
+    final optRegex = RegExp(r'^(?:[-*•·]|\d+[.)、])\s+(.+)$');
+    while (splitIdx >= 0) {
+      final m = optRegex.firstMatch(lines[splitIdx]);
+      if (m != null && m.group(1)!.length <= 80) {
+        options.insert(0, m.group(1)!.trim());
+        splitIdx--;
+      } else {
+        break;
+      }
+    }
+    if (options.length < 2 || options.length > 5 || splitIdx < 0) return null;
+
+    final questionLine = lines[splitIdx];
+    if (!questionLine.contains('?') && !questionLine.contains('？')) return null;
+
+    return QuickQuestionData(
+      id: lastAssistant.id,
+      question: questionLine,
+      options: options,
+    );
+  }
+
+  Future<void> _handleQuestionSubmit(QuickQuestionData q, String answer) async {
+    setState(() => _dismissedQuestionIds.add(q.id));
+    if (q.rpcPrompt != null) {
+      final p = q.rpcPrompt!;
+      Map<String, dynamic> result;
+      if (p.method == 'item/tool/requestUserInput') {
+        final qs = (p.params['questions'] as List?) ?? const [];
+        final qid = qs.isNotEmpty && qs.first is Map
+            ? ((qs.first as Map)['id'] ?? '0').toString()
+            : '0';
+        result = {
+          'answers': {qid: answer}
+        };
+      } else {
+        final allow = answer.contains('允许');
+        result = {'decision': allow ? 'accept' : 'decline'};
+      }
+      try {
+        await widget.client.respondPrompt(widget.thread.hostId, p.id, result);
+        if (mounted) {
+          setState(() => _prompts.removeWhere((e) => e.id == p.id));
+        }
+      } catch (e) {
+        if (mounted) setState(() => _error = '提交选择失败: $e');
+      }
+    } else {
+      await _send(answer);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final project = widget.client.findProject(widget.thread.projectId);
+    final subtitle = project?.name ??
+        widget.thread.cwd
+            .split(RegExp(r'[\\/]'))
+            .where((s) => s.isNotEmpty)
+            .lastOrNull ??
+        '';
+    final activeQuestion = _detectActiveQuestion();
+
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: SafeArea(
+        child: Column(
+          children: [
+            _buildTopBar(subtitle),
+            if (_error != null)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2A1417),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _error!,
+                        style: const TextStyle(
+                            color: Color(0xFFFCA5A5), fontSize: 12),
+                      ),
+                    ),
+                    GestureDetector(
+                      onTap: () => setState(() => _error = null),
+                      child: const Icon(Icons.close_rounded,
+                          size: 16, color: Color(0xFFFCA5A5)),
+                    ),
+                  ],
+                ),
+              ),
+            Expanded(
+              child: Stack(
+                children: [
+                  _buildTimeline(),
+                  if (_showScrollDown)
+                    Positioned(
+                      right: 16,
+                      bottom: 12,
+                      child: GestureDetector(
+                        onTap: () => _scrollToLatest(),
+                        child: Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1F1F23),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                                color: const Color(0xFF3A3A3C), width: 1),
+                          ),
+                          child: const Icon(Icons.arrow_downward_rounded,
+                              color: Colors.white, size: 19),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (activeQuestion != null)
+              InteractiveQuestionCard(
+                key: ValueKey(activeQuestion.id),
+                data: activeQuestion,
+                onSubmit: (ans) => _handleQuestionSubmit(activeQuestion, ans),
+                onSkip: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _dismissedQuestionIds.add(activeQuestion.id));
+                },
+              ),
+            _buildComposer(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openQuickThreadSwitch() {
+    final c = widget.client;
+    final recent = c.allThreads
+        .where((t) =>
+            !t.isArchived &&
+            t.id != widget.thread.id &&
+            !c.getThreadMeta(t.hostId, t.id).hidden)
+        .toList();
+    // Put active threads first, then most recent
+    recent.sort((a, b) {
+      if (a.isActive != b.isActive) return a.isActive ? -1 : 1;
+      return b.updatedAt.compareTo(a.updatedAt);
+    });
+    final top = recent.take(12).toList();
+    if (top.isEmpty) return;
+
+    HapticFeedback.lightImpact();
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF141417),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 10),
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: const Color(0xFF3A3A3C),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 14, 20, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '快速切换会话',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: top.length,
+                itemBuilder: (_, idx) {
+                  final t = top[idx];
+                  final hColor = c.hostColor(t.hostId);
+                  final hLabel = c.hostShortLabel(t.hostId);
+                  final p = c.findProjectForHost(t.hostId, t.projectId);
+                  return ListTile(
+                    dense: true,
+                    leading: Container(
+                      width: 8,
+                      height: 8,
+                      decoration:
+                          BoxDecoration(color: hColor, shape: BoxShape.circle),
+                    ),
+                    title: Text(
+                      c.getThreadMeta(t.hostId, t.id).alias ?? t.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style:
+                          const TextStyle(color: Colors.white, fontSize: 14.5),
+                    ),
+                    subtitle: Text(
+                      '${p?.name ?? "未分组"} · $hLabel',
+                      style: const TextStyle(
+                          color: Color(0xFF8E8E93), fontSize: 12),
+                    ),
+                    trailing: t.isActive
+                        ? const CodexArcSpinner(size: 16, strokeWidth: 1.8)
+                        : null,
+                    onTap: () {
+                      Navigator.pop(context);
+                      c.markThreadRead(t);
+                      Navigator.of(context).pushReplacement(
+                        MaterialPageRoute(
+                          builder: (_) => ChatScreen(client: c, thread: t),
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopBar(String subtitle) {
+    final c = widget.client;
+    final hostId = widget.thread.hostId;
+    final hostColor = c.hostColor(hostId);
+    final hostLabel = c.hostShortLabel(hostId);
+    final hostTransport = c.transportForHost(hostId);
+    final hostRtt = c.rttForHost(hostId);
+    final tMeta = c.getThreadMeta(hostId, widget.thread.id);
+    final displayTitle = tMeta.alias ?? _title;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+      child: Row(
+        children: [
+          GestureDetector(
+            onTap: () => Navigator.pop(context),
+            child: Container(
+              width: 40,
+              height: 40,
+              decoration: const BoxDecoration(
+                color: Color(0xFF1C1C1E),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.arrow_back_rounded,
+                  color: Colors.white, size: 20),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _openQuickThreadSwitch,
+              onLongPress: () {
+                HapticFeedback.mediumImpact();
+                showModalBottomSheet(
+                  context: context,
+                  isScrollControlled: true,
+                  backgroundColor: Colors.transparent,
+                  builder: (_) =>
+                      ThreadActionSheet(client: c, thread: widget.thread),
+                );
+              },
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          displayTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      const Icon(Icons.keyboard_arrow_down_rounded,
+                          size: 16, color: Color(0xFF8E8E93)),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          color: hostColor,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          subtitle.isNotEmpty
+                              ? '$subtitle · $hostLabel'
+                              : hostLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Color(0xFF8E8E93),
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (_status == 'active')
+            const Padding(
+              padding: EdgeInsets.only(right: 4),
+              child: CodexArcSpinner(size: 18, strokeWidth: 2),
+            )
+          else
+            GestureDetector(
+              onTap: () {
+                HapticFeedback.lightImpact();
+                showModalBottomSheet(
+                  context: context,
+                  isScrollControlled: true,
+                  backgroundColor: Colors.transparent,
+                  builder: (_) => ConnectionSheet(client: c),
+                );
+              },
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1C1C1E),
+                  borderRadius: BorderRadius.circular(99),
+                ),
+                child: Text(
+                  hostTransport == ActiveTransport.direct
+                      ? (hostRtt != null ? '直连 ${hostRtt}ms' : '直连')
+                      : hostTransport == ActiveTransport.relay
+                          ? (hostRtt != null ? '中转 ${hostRtt}ms' : '中转')
+                          : '离线',
+                  style: TextStyle(
+                    color: hostTransport == ActiveTransport.direct
+                        ? const Color(0xFF34D399)
+                        : hostTransport == ActiveTransport.relay
+                            ? const Color(0xFF60A5FA)
+                            : const Color(0xFF8E8E93),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTimeline() {
+    if (_loading) {
+      return const Center(
+        child: CodexArcSpinner(size: 26, strokeWidth: 2.4),
+      );
+    }
+    if (_items.isEmpty) {
+      return const Center(
+        child: Text(
+          '暂无消息，发一条消息继续会话',
+          style: TextStyle(color: Color(0xFF8E8E93), fontSize: 14),
+        ),
+      );
+    }
+
+    // reverse: true guarantees opening any thread lands at the exact latest message!
+    final total = _items.length + (_hasMore ? 1 : 0);
+    return ListView.builder(
+      controller: _scrollCtrl,
+      reverse: true,
+      physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics()),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      itemCount: total,
+      itemBuilder: (context, revIndex) {
+        if (_hasMore && revIndex == total - 1) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 14, top: 4),
+              child: TextButton(
+                onPressed: _loadingOlder ? null : _loadOlder,
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFFA1A1AA),
+                  backgroundColor: const Color(0xFF1C1C1E),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                ),
+                child: Text(_loadingOlder ? '加载中…' : '加载更早消息'),
+              ),
+            ),
+          );
+        }
+        final item = _items[_items.length - 1 - revIndex];
+        return _buildItem(item);
+      },
+    );
+  }
+
+  Widget _buildItem(ChatItem item) {
+    if (item.kind == 'user') {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            if (item.annotations.isNotEmpty)
+              AnnotationPill(annotations: item.annotations),
+            if (item.attachments.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: item.attachments.map((att) {
+                    if (att.isImage) {
+                      return RemoteImageThumb(
+                        client: widget.client,
+                        hostId: widget.thread.hostId,
+                        attachment: att,
+                      );
+                    }
+                    return FileAttachmentChip(attachment: att);
+                  }).toList(),
+                ),
+              ),
+            if (item.text.isNotEmpty)
+              GestureDetector(
+                onLongPress: () => _copyText(item.text),
+                child: Container(
+                  constraints: BoxConstraints(
+                    maxWidth: MediaQuery.of(context).size.width * 0.82,
+                  ),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF262629),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    item.text,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 15.5,
+                      height: 1.45,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    if (item.kind == 'system') {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Center(
+          child: Text(
+            item.text,
+            style: const TextStyle(color: Color(0xFF71717A), fontSize: 12),
+          ),
+        ),
+      );
+    }
+
+    if (item.kind == 'tool' || item.kind == 'reasoning') {
+      final expanded = _expandedTools.contains(item.id);
+      final isReasoning = item.kind == 'reasoning';
+      final hasBody = (isReasoning && item.text.isNotEmpty) ||
+          (item.detail?.isNotEmpty ?? false);
+      final header = isReasoning
+          ? (item.isStreaming ? '正在思考…' : '思考过程')
+          : (item.title ?? item.text);
+
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: GestureDetector(
+          onTap: hasBody
+              ? () => setState(() {
+                    if (expanded) {
+                      _expandedTools.remove(item.id);
+                    } else {
+                      _expandedTools.add(item.id);
+                    }
+                  })
+              : null,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: const Color(0xFF121214),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFF232327), width: 0.8),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    if (item.isStreaming)
+                      const Padding(
+                        padding: EdgeInsets.only(right: 8),
+                        child: CodexArcSpinner(size: 13, strokeWidth: 1.7),
+                      )
+                    else
+                      Icon(
+                        isReasoning
+                            ? Icons.auto_awesome_rounded
+                            : Icons.terminal_rounded,
+                        size: 14,
+                        color: item.status == 'failed'
+                            ? const Color(0xFFF87171)
+                            : const Color(0xFF8E8E93),
+                      ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        header,
+                        maxLines: expanded ? 6 : 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFFA1A1AA),
+                          fontSize: 13,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ),
+                    if (hasBody)
+                      Icon(
+                        expanded
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        size: 16,
+                        color: const Color(0xFF636366),
+                      ),
+                  ],
+                ),
+                if (expanded && hasBody) ...[
+                  const SizedBox(height: 8),
+                  SelectableText(
+                    isReasoning ? item.text : (item.detail ?? ''),
+                    style: const TextStyle(
+                      color: Color(0xFF8E8E93),
+                      fontSize: 12.5,
+                      height: 1.45,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    // Assistant / Plan message with rich Markdown
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: GestureDetector(
+        onLongPress: () => _copyText(item.text),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            MarkdownBody(
+              data: item.text.isEmpty ? '…' : item.text,
+              selectable: true,
+              onTapLink: (text, href, title) => _handleMarkdownLink(text, href),
+              styleSheet: MarkdownStyleSheet(
+                p: const TextStyle(
+                  color: Color(0xFFF4F4F5),
+                  fontSize: 15.5,
+                  height: 1.55,
+                ),
+                h1: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                ),
+                h2: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                ),
+                h3: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+                code: const TextStyle(
+                  color: Color(0xFFE4E4E7),
+                  backgroundColor: Color(0xFF1E1E22),
+                  fontFamily: 'monospace',
+                  fontSize: 13.5,
+                ),
+                codeblockDecoration: BoxDecoration(
+                  color: const Color(0xFF141417),
+                  borderRadius: BorderRadius.circular(12),
+                  border:
+                      Border.all(color: const Color(0xFF27272A), width: 0.8),
+                ),
+                codeblockPadding: const EdgeInsets.all(12),
+                blockquoteDecoration: const BoxDecoration(
+                  border: Border(
+                    left: BorderSide(color: Color(0xFF52525B), width: 3),
+                  ),
+                ),
+                horizontalRuleDecoration: const BoxDecoration(
+                  border: Border(
+                    top: BorderSide(color: Color(0xFF2E2E33), width: 1),
+                  ),
+                ),
+                tableBorder: TableBorder.all(
+                  color: const Color(0xFF2E2E33),
+                  width: 0.8,
+                ),
+                tableHead: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13.5,
+                ),
+                tableBody: const TextStyle(
+                  color: Color(0xFFE4E4E7),
+                  fontSize: 13.5,
+                ),
+                tableCellsPadding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 7,
+                ),
+                listBullet: const TextStyle(color: Color(0xFFA1A1AA)),
+                checkbox: const TextStyle(color: Color(0xFFA5B4FC)),
+                a: const TextStyle(
+                  color: Color(0xFF93C5FD),
+                  decoration: TextDecoration.underline,
+                  decorationColor: Color(0x6693C5FD),
+                ),
+              ),
+            ),
+            if (item.isStreaming)
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: CodexArcSpinner(size: 14, strokeWidth: 1.8),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleMarkdownLink(String label, String? href) async {
+    if (href == null || href.trim().isEmpty) return;
+    final link = href.trim();
+    HapticFeedback.lightImpact();
+
+    // 1. Web URL -> open in system browser
+    if (link.startsWith('http://') ||
+        link.startsWith('https://') ||
+        link.startsWith('mailto:')) {
+      final uri = Uri.tryParse(link);
+      if (uri != null) {
+        final launched =
+            await launchUrl(uri, mode: LaunchMode.externalApplication);
+        if (!launched && mounted) {
+          _copyText(link);
+        }
+      }
+      return;
+    }
+
+    // 2. Codex thread:// link -> jump directly to that thread
+    if (link.startsWith('thread://')) {
+      final uri = Uri.tryParse(link);
+      final targetId = uri?.host.isNotEmpty == true
+          ? uri!.host
+          : link.replaceFirst('thread://', '').split('?').first;
+      final target = widget.client.allThreads
+          .where((t) => t.id == targetId)
+          .firstOrNull;
+      if (target != null && mounted) {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => ChatScreen(client: widget.client, thread: target),
+          ),
+        );
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('未找到对应的引用会话'),
+            backgroundColor: Color(0xFF262628),
+          ),
+        );
+      }
+      return;
+    }
+
+    // 3. Local file path (file:///... or C:/... or /...) -> preview right inside app!
+    if (!mounted) return;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF121215),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.78,
+        minChildSize: 0.4,
+        maxChildSize: 0.94,
+        builder: (ctx, scrollController) => FutureBuilder<Map<String, dynamic>>(
+          future: widget.client.readTextFile(widget.thread.hostId, link),
+          builder: (ctx, snap) {
+            final title = snap.data?['name']?.toString() ?? label;
+            return Column(
+              children: [
+                const SizedBox(height: 10),
+                Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF3A3A3C),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 12, 12, 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.description_outlined,
+                          size: 18, color: Color(0xFFA5B4FC)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (snap.hasData)
+                        IconButton(
+                          icon: const Icon(Icons.copy_rounded,
+                              size: 18, color: Color(0xFFA1A1AA)),
+                          onPressed: () =>
+                              _copyText(snap.data?['content']?.toString() ?? ''),
+                        ),
+                      IconButton(
+                        icon: const Icon(Icons.close_rounded,
+                            size: 20, color: Color(0xFF8E8E93)),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(color: Color(0xFF232328), height: 1),
+                Expanded(
+                  child: snap.connectionState == ConnectionState.waiting
+                      ? const Center(
+                          child: CodexArcSpinner(size: 24, strokeWidth: 2.2),
+                        )
+                      : snap.hasError
+                          ? Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: Text(
+                                  '无法打开文件：${snap.error.toString().replaceFirst("Exception: ", "")}\n\n$link',
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                      color: Color(0xFFA1A1AA), fontSize: 13),
+                                ),
+                              ),
+                            )
+                          : SingleChildScrollView(
+                              controller: scrollController,
+                              padding: const EdgeInsets.all(16),
+                              child: title.toLowerCase().endsWith('.md')
+                                  ? MarkdownBody(
+                                      data: snap.data?['content']?.toString() ?? '',
+                                      selectable: true,
+                                      onTapLink: (t, h, _) =>
+                                          _handleMarkdownLink(t, h),
+                                    )
+                                  : SelectableText(
+                                      snap.data?['content']?.toString() ?? '',
+                                      style: const TextStyle(
+                                        color: Color(0xFFE4E4E7),
+                                        fontFamily: 'monospace',
+                                        fontSize: 12.5,
+                                        height: 1.5,
+                                      ),
+                                    ),
+                            ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  void _copyText(String text) {
+    Clipboard.setData(ClipboardData(text: text));
+    HapticFeedback.selectionClick();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('已复制内容'),
+        duration: Duration(seconds: 1),
+        backgroundColor: Color(0xFF262628),
+      ),
+    );
+  }
+
+  Widget _buildPendingAttachmentsBar() {
+    if (_pendingAttachments.isEmpty) return const SizedBox.shrink();
+    return Container(
+      height: 70,
+      margin: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: _pendingAttachments.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 8),
+        itemBuilder: (_, idx) {
+          final att = _pendingAttachments[idx];
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              if (att.isImage)
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.memory(
+                    Uint8List.fromList(att.bytes),
+                    width: 64,
+                    height: 64,
+                    fit: BoxFit.cover,
+                  ),
+                )
+              else
+                Container(
+                  height: 64,
+                  constraints: const BoxConstraints(maxWidth: 160),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1C1C1F),
+                    borderRadius: BorderRadius.circular(12),
+                    border:
+                        Border.all(color: const Color(0xFF323237), width: 0.8),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.insert_drive_file_outlined,
+                          size: 18, color: Color(0xFFA5B4FC)),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          att.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              color: Colors.white, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              Positioned(
+                top: -4,
+                right: -4,
+                child: GestureDetector(
+                  onTap: () =>
+                      setState(() => _pendingAttachments.removeAt(idx)),
+                  child: Container(
+                    width: 20,
+                    height: 20,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFF3F3F46),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.close_rounded,
+                        size: 13, color: Colors.white),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildComposer() {
+    final canSend =
+        _inputCtrl.text.trim().isNotEmpty || _pendingAttachments.isNotEmpty;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _buildPendingAttachmentsBar(),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
+          child: Container(
+            decoration: BoxDecoration(
+              color: const Color(0xFF1C1C1E),
+              borderRadius: BorderRadius.circular(28),
+              border: Border.all(color: const Color(0xFF2F2F33), width: 0.9),
+            ),
+            padding: const EdgeInsets.fromLTRB(6, 4, 8, 4),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: GestureDetector(
+                    onTap: _openAttachmentMenu,
+                    child: Container(
+                      width: 36,
+                      height: 36,
+                      decoration: const BoxDecoration(shape: BoxShape.circle),
+                      child: const Icon(Icons.add_rounded,
+                          color: Colors.white, size: 23),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: TextField(
+                    controller: _inputCtrl,
+                    focusNode: _focusNode,
+                    minLines: 1,
+                    maxLines: 5,
+                    textInputAction: TextInputAction.newline,
+                    style: const TextStyle(color: Colors.white, fontSize: 15.5),
+                    decoration: InputDecoration(
+                      hintText: _status == 'active'
+                          ? '补充指令（将实时引导或排队）'
+                          : '回复 Codex',
+                      hintStyle: const TextStyle(
+                        color: Color(0xFF8E8E93),
+                        fontSize: 15.5,
+                      ),
+                      border: InputBorder.none,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                if (_status == 'active' && !canSend)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: GestureDetector(
+                      onTap: _interrupt,
+                      child: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: const BoxDecoration(
+                          color: Colors.white,
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(Icons.stop_rounded,
+                            color: Colors.black, size: 20),
+                      ),
+                    ),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: GestureDetector(
+                      onTap: canSend && !_sending ? () => _send() : null,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 140),
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: canSend
+                              ? Colors.white
+                              : const Color(0xFF343438),
+                          shape: BoxShape.circle,
+                        ),
+                        child: _sending
+                            ? const Padding(
+                                padding: EdgeInsets.all(9),
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.black,
+                                ),
+                              )
+                            : Icon(
+                                Icons.arrow_upward_rounded,
+                                color: canSend
+                                    ? Colors.black
+                                    : const Color(0xFF71717A),
+                                size: 20,
+                              ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

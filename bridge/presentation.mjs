@@ -1,0 +1,255 @@
+import { basename, extname } from 'node:path';
+
+const MAX_MESSAGE_CHARS = 16_000;
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']);
+
+function clampText(text) {
+  if (typeof text !== 'string') return '';
+  return text.length <= MAX_MESSAGE_CHARS
+    ? text
+    : text.slice(0, MAX_MESSAGE_CHARS) + '\n…（内容已截短）';
+}
+
+function statusFor(item, hint) {
+  if (['failed', 'declined', 'interrupted', 'error'].includes(item.status)) return 'failed';
+  return hint || (item.status === 'inProgress' ? 'streaming' : 'completed');
+}
+
+export function guessMime(filePath) {
+  const ext = extname(filePath || '').toLowerCase();
+  switch (ext) {
+    case '.png':
+      return 'image/png';
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    case '.webp':
+      return 'image/webp';
+    case '.gif':
+      return 'image/gif';
+    case '.bmp':
+      return 'image/bmp';
+    case '.pdf':
+      return 'application/pdf';
+    case '.json':
+      return 'application/json';
+    case '.txt':
+    case '.md':
+    case '.log':
+      return 'text/plain';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+function normalizePathKey(p) {
+  return typeof p === 'string' ? p.replace(/[\\/]+/g, '/').toLowerCase() : '';
+}
+
+/**
+ * Parses Codex Desktop's "# Files mentioned by the user:" and "<response-annotations>"
+ * wrappers into clean user text + structured file/image attachments + quoted annotations.
+ */
+function parseUserTextBlock(rawText) {
+  if (typeof rawText !== 'string') {
+    return { cleanText: '', parsedAttachments: [], annotations: [] };
+  }
+  const hasFilesHeader = rawText.includes('# Files mentioned by the user:');
+  const hasAnnotations = rawText.includes('<response-annotations>');
+  const hasSelectedText = rawText.includes('# Selected text:');
+  const hasRefChats = rawText.includes('## Referenced chats with Codex:');
+  const reqMarker = '## My request:';
+  const reqIdx = rawText.indexOf(reqMarker);
+
+  if (!hasFilesHeader && !hasAnnotations && !hasSelectedText && !hasRefChats) {
+    return { cleanText: rawText, parsedAttachments: [], annotations: [] };
+  }
+
+  const headerPart = reqIdx >= 0 ? rawText.slice(0, reqIdx) : rawText;
+  const cleanText = reqIdx >= 0 ? rawText.slice(reqIdx + reqMarker.length).trim() : '';
+
+  const parsedAttachments = [];
+  if (hasFilesHeader) {
+    const regex = /^##\s+(.+?):\s+(.+?)\s*$/gm;
+    let match;
+    while ((match = regex.exec(headerPart)) !== null) {
+      const name = match[1].trim();
+      const filePath = match[2].trim();
+      const afterSection = headerPart.slice(match.index, match.index + 320);
+      const isImage =
+        /Image attachment:\s*true/i.test(afterSection) ||
+        IMAGE_EXTS.has(extname(filePath || name).toLowerCase());
+      parsedAttachments.push({
+        kind: isImage ? 'image' : 'file',
+        name,
+        path: filePath,
+        mime: guessMime(filePath || name),
+      });
+    }
+  }
+
+  const annotations = [];
+  if (hasAnnotations) {
+    const annMatch = headerPart.match(/<response-annotations>\s*([\s\S]*?)\s*<\/response-annotations>/i);
+    if (annMatch) {
+      try {
+        const list = JSON.parse(annMatch[1]);
+        if (Array.isArray(list)) {
+          for (const entry of list) {
+            const t = typeof entry === 'string' ? entry : entry?.text || entry?.quote || '';
+            if (typeof t === 'string' && t.trim()) annotations.push(t.trim());
+          }
+        }
+      } catch {}
+    }
+  }
+
+  if (hasSelectedText) {
+    const selRegex = /##\s+Selection\s+\d+\s*\r?\n([\s\S]*?)(?=\r?\n##\s+|$)/g;
+    let sm;
+    while ((sm = selRegex.exec(headerPart)) !== null) {
+      const s = sm[1].trim();
+      if (s) annotations.push(s);
+    }
+  }
+
+  return { cleanText, parsedAttachments, annotations };
+}
+
+export function toMobileItem(item, hint, onMediaPath) {
+  if (!item || typeof item.id !== 'string') return null;
+  let kind;
+  let text = '';
+  let title = '';
+  let detail = '';
+  let attachments = [];
+  let annotations = [];
+
+  switch (item.type) {
+    case 'userMessage': {
+      kind = 'user';
+      const textParts = [];
+      const seenPaths = new Set();
+      const addAttachment = (att) => {
+        const key = att.path ? normalizePathKey(att.path) : att.url || att.name;
+        if (key && seenPaths.has(key)) return;
+        if (key) seenPaths.add(key);
+        if (att.path && typeof onMediaPath === 'function') onMediaPath(att.path);
+        attachments.push(att);
+      };
+
+      for (const part of item.content || []) {
+        if (part.type === 'text' && typeof part.text === 'string') {
+          const { cleanText, parsedAttachments, annotations: parsedAnn } = parseUserTextBlock(part.text);
+          if (cleanText.trim()) textParts.push(cleanText.trim());
+          for (const att of parsedAttachments) addAttachment(att);
+          for (const a of parsedAnn) annotations.push(a);
+        } else if (part.type === 'localImage' && part.path) {
+          addAttachment({
+            kind: 'image',
+            name: basename(part.path),
+            path: part.path,
+            mime: guessMime(part.path),
+          });
+        } else if (part.type === 'image') {
+          const url = part.url || part.image_url || '';
+          if (url) {
+            addAttachment({
+              kind: 'image',
+              name: 'image.png',
+              url,
+              mime: 'image/png',
+            });
+          }
+        }
+      }
+      text = textParts.join('\n');
+      break;
+    }
+    case 'agentMessage':
+      kind = 'assistant';
+      text = item.text || '';
+      break;
+    case 'plan':
+      kind = 'plan';
+      title = '执行计划';
+      text = item.text || '';
+      break;
+    case 'reasoning': {
+      kind = 'reasoning';
+      title = '思考过程';
+      const summary = Array.isArray(item.summary)
+        ? item.summary
+            .map((s) => (typeof s === 'string' ? s : s?.text || ''))
+            .filter(Boolean)
+            .join('\n')
+        : typeof item.summary === 'string'
+          ? item.summary
+          : '';
+      text = summary || item.text || '';
+      break;
+    }
+    case 'commandExecution':
+      kind = 'tool';
+      title = item.command ? `命令 · ${item.command}` : '执行命令';
+      text = title;
+      if (item.exitCode !== null && item.exitCode !== undefined) {
+        detail = `退出码 ${item.exitCode}`;
+      }
+      break;
+    case 'fileChange': {
+      kind = 'tool';
+      const paths = (item.changes || []).slice(0, 20).map((c) => c.path).filter(Boolean);
+      title = `更新文件 (${paths.length || 1})`;
+      text = title;
+      detail = paths.join('\n');
+      break;
+    }
+    case 'mcpToolCall':
+    case 'dynamicToolCall':
+      kind = 'tool';
+      title = '工具 · ' + [item.server, item.tool].filter(Boolean).join('/');
+      text = title;
+      break;
+    case 'webSearch':
+      kind = 'tool';
+      title = item.query ? `搜索 · ${item.query}` : '搜索网页';
+      text = title;
+      break;
+    case 'contextCompaction':
+      kind = 'system';
+      text = '已整理上下文';
+      break;
+    default:
+      return null;
+  }
+
+  const value = clampText(text);
+  const status = statusFor(item, hint);
+  if (!value && !attachments.length && !annotations.length && status !== 'streaming') return null;
+  const result = { id: item.id, kind, text: value, status };
+  if (title && kind !== 'user' && kind !== 'assistant') result.title = clampText(title);
+  if (detail) result.detail = clampText(detail);
+  if (attachments.length) result.attachments = attachments;
+  if (annotations.length) result.annotations = annotations.map(clampText);
+  return result;
+}
+
+export const visibleItemTypes = [
+  'userMessage',
+  'agentMessage',
+  'plan',
+  'reasoning',
+  'commandExecution',
+  'fileChange',
+  'mcpToolCall',
+  'dynamicToolCall',
+  'webSearch',
+  'contextCompaction',
+];
+
+export function boundDelta(existing, text) {
+  if (typeof text !== 'string' || existing.length >= MAX_MESSAGE_CHARS) return '';
+  const remaining = MAX_MESSAGE_CHARS - existing.length;
+  return text.length <= remaining ? text : text.slice(0, remaining) + '\n…（内容已截短）';
+}

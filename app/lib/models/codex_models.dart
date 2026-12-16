@@ -1,0 +1,355 @@
+enum ConnectionMode {
+  auto,
+  direct,
+  relay;
+
+  String get label {
+    switch (this) {
+      case ConnectionMode.auto:
+        return '自动';
+      case ConnectionMode.direct:
+        return '直连';
+      case ConnectionMode.relay:
+        return '中转';
+    }
+  }
+
+  static ConnectionMode fromString(String? value) {
+    switch (value) {
+      case 'direct':
+        return ConnectionMode.direct;
+      case 'relay':
+        return ConnectionMode.relay;
+      default:
+        return ConnectionMode.auto;
+    }
+  }
+}
+
+enum ActiveTransport {
+  disconnected,
+  connecting,
+  direct,
+  relay,
+}
+
+class CodexProject {
+  final String id;
+  final String name;
+  final String path;
+  final bool pinned;
+  final int order;
+
+  const CodexProject({
+    required this.id,
+    required this.name,
+    required this.path,
+    this.pinned = false,
+    this.order = 9999,
+  });
+
+  factory CodexProject.fromJson(Map<String, dynamic> json) {
+    return CodexProject(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      path: (json['path'] ?? '').toString(),
+      pinned: json['pinned'] == true,
+      order: (json['order'] is num) ? (json['order'] as num).toInt() : 9999,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'path': path,
+        'pinned': pinned,
+        'order': order,
+      };
+}
+
+class CodexThread {
+  final String id;
+  final String hostId;
+  final String title;
+  final String preview;
+  final String cwd;
+  final String? projectId;
+  final bool pinned;
+  final String status; // active, idle, archived
+  final int updatedAt; // unix seconds
+  final int createdAt; // unix seconds
+
+  const CodexThread({
+    required this.id,
+    required this.hostId,
+    required this.title,
+    required this.preview,
+    required this.cwd,
+    required this.projectId,
+    required this.pinned,
+    required this.status,
+    required this.updatedAt,
+    required this.createdAt,
+  });
+
+  bool get isActive => status == 'active';
+  bool get isArchived => status == 'archived';
+
+  DateTime get updatedDateTime {
+    final ms = updatedAt > 1000000000000 ? updatedAt : updatedAt * 1000;
+    return DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  CodexThread copyWith({
+    String? title,
+    String? status,
+    int? updatedAt,
+    bool? pinned,
+  }) {
+    return CodexThread(
+      id: id,
+      hostId: hostId,
+      title: title ?? this.title,
+      preview: preview,
+      cwd: cwd,
+      projectId: projectId,
+      pinned: pinned ?? this.pinned,
+      status: status ?? this.status,
+      updatedAt: updatedAt ?? this.updatedAt,
+      createdAt: createdAt,
+    );
+  }
+
+  factory CodexThread.fromJson(Map<String, dynamic> json, [String fallbackHostId = '']) {
+    return CodexThread(
+      id: (json['id'] ?? '').toString(),
+      hostId: (json['hostId'] ?? fallbackHostId).toString(),
+      title: (json['title'] ?? '未命名会话').toString(),
+      preview: (json['preview'] ?? '').toString(),
+      cwd: (json['cwd'] ?? '').toString(),
+      projectId: json['projectId']?.toString(),
+      pinned: json['pinned'] == true,
+      status: (json['status'] ?? 'idle').toString(),
+      updatedAt: (json['updatedAt'] is num) ? (json['updatedAt'] as num).toInt() : 0,
+      createdAt: (json['createdAt'] is num) ? (json['createdAt'] as num).toInt() : 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'hostId': hostId,
+        'title': title,
+        'preview': preview,
+        'cwd': cwd,
+        'projectId': projectId,
+        'pinned': pinned,
+        'status': status,
+        'updatedAt': updatedAt,
+        'createdAt': createdAt,
+      };
+}
+
+class CodexHost {
+  final String id;
+  final String name;
+  final bool online;
+  final List<CodexProject> projects;
+  final Map<String, CodexThread> threads;
+
+  CodexHost({
+    required this.id,
+    required this.name,
+    required this.online,
+    required this.projects,
+    required this.threads,
+  });
+
+  factory CodexHost.fromJson(Map<String, dynamic> json) {
+    final hostId = (json['id'] ?? '').toString();
+    final projects = ((json['projects'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => CodexProject.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    final threads = <String, CodexThread>{};
+    for (final raw in (json['threads'] as List?) ?? const []) {
+      if (raw is Map) {
+        final t = CodexThread.fromJson(Map<String, dynamic>.from(raw), hostId);
+        threads[t.id] = t;
+      }
+    }
+    return CodexHost(
+      id: hostId,
+      name: (json['name'] ?? hostId).toString(),
+      online: json['online'] == true,
+      projects: projects,
+      threads: threads,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'online': online,
+        'projects': projects.map((p) => p.toJson()).toList(),
+        'threads': threads.values.map((t) => t.toJson()).toList(),
+      };
+}
+
+class ChatAttachment {
+  final String kind; // image, file
+  final String name;
+  final String? path;
+  final String? url;
+  final String? mime;
+  final List<int>? localBytes;
+
+  const ChatAttachment({
+    required this.kind,
+    required this.name,
+    this.path,
+    this.url,
+    this.mime,
+    this.localBytes,
+  });
+
+  bool get isImage => kind == 'image';
+
+  factory ChatAttachment.fromJson(Map<String, dynamic> json) {
+    return ChatAttachment(
+      kind: (json['kind'] ?? 'file').toString(),
+      name: (json['name'] ?? 'attachment').toString(),
+      path: json['path']?.toString(),
+      url: json['url']?.toString(),
+      mime: json['mime']?.toString(),
+    );
+  }
+}
+
+class PendingAttachment {
+  final String kind; // image, file
+  final String name;
+  final String mime;
+  final List<int> bytes;
+
+  const PendingAttachment({
+    required this.kind,
+    required this.name,
+    required this.mime,
+    required this.bytes,
+  });
+
+  bool get isImage => kind == 'image';
+}
+
+class PromptRequest {
+  final String id;
+  final String method;
+  final Map<String, dynamic> params;
+
+  const PromptRequest({
+    required this.id,
+    required this.method,
+    required this.params,
+  });
+
+  factory PromptRequest.fromJson(Map<String, dynamic> json) {
+    return PromptRequest(
+      id: (json['id'] ?? '').toString(),
+      method: (json['method'] ?? '').toString(),
+      params: json['params'] is Map
+          ? Map<String, dynamic>.from(json['params'] as Map)
+          : const {},
+    );
+  }
+}
+
+class ChatItem {
+  final String id;
+  final String kind; // user, assistant, plan, reasoning, tool, system
+  final String text;
+  final String? title;
+  final String? detail;
+  final String status; // streaming, completed, failed
+  final List<ChatAttachment> attachments;
+  final List<String> annotations;
+
+  const ChatItem({
+    required this.id,
+    required this.kind,
+    required this.text,
+    this.title,
+    this.detail,
+    required this.status,
+    this.attachments = const [],
+    this.annotations = const [],
+  });
+
+  bool get isStreaming => status == 'streaming';
+
+  ChatItem copyWith({
+    String? text,
+    String? title,
+    String? detail,
+    String? status,
+    List<ChatAttachment>? attachments,
+    List<String>? annotations,
+  }) {
+    return ChatItem(
+      id: id,
+      kind: kind,
+      text: text ?? this.text,
+      title: title ?? this.title,
+      detail: detail ?? this.detail,
+      status: status ?? this.status,
+      attachments: attachments ?? this.attachments,
+      annotations: annotations ?? this.annotations,
+    );
+  }
+
+  factory ChatItem.fromJson(Map<String, dynamic> json) {
+    final atts = ((json['attachments'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => ChatAttachment.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    final anns = ((json['annotations'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    return ChatItem(
+      id: (json['id'] ?? '').toString(),
+      kind: (json['kind'] ?? 'assistant').toString(),
+      text: (json['text'] ?? '').toString(),
+      title: json['title']?.toString(),
+      detail: json['detail']?.toString(),
+      status: (json['status'] ?? 'completed').toString(),
+      attachments: atts,
+      annotations: anns,
+    );
+  }
+}
+
+class ThreadSnapshotData {
+  final String threadId;
+  final String hostId;
+  final String title;
+  final String cwd;
+  final String? projectId;
+  final String status;
+  final List<ChatItem> items;
+  final List<PromptRequest> prompts;
+  final bool more;
+  final int? before;
+
+  ThreadSnapshotData({
+    required this.threadId,
+    required this.hostId,
+    required this.title,
+    required this.cwd,
+    required this.projectId,
+    required this.status,
+    required this.items,
+    this.prompts = const [],
+    required this.more,
+    required this.before,
+  });
+}

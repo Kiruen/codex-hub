@@ -1,0 +1,12 @@
+.secrets.json
+.local-config.json
+.env
+bridge/.env
+bridge/node_modules/
+bridge/*.log
+app/build/
+app/.dart_tool/
+app/.flutter-plugins*
+*.apk
+__pycache__/
+*.pyc
