@@ -15,6 +15,8 @@ class ConnectionSheet extends StatefulWidget {
 
 class _ConnectionSheetState extends State<ConnectionSheet> {
   bool _showAdvanced = false;
+  bool _loadingQuotas = false;
+  final Map<String, Map<String, dynamic>> _quotas = {};
   late final TextEditingController _directCtrl;
   late final TextEditingController _relayCtrl;
   late final TextEditingController _tokenCtrl;
@@ -25,6 +27,216 @@ class _ConnectionSheetState extends State<ConnectionSheet> {
     _directCtrl = TextEditingController(text: widget.client.directUrl);
     _relayCtrl = TextEditingController(text: widget.client.relayUrl);
     _tokenCtrl = TextEditingController(text: widget.client.token);
+    for (final h in widget.client.hostList) {
+      final cached = widget.client.getCachedHostQuota(h.id);
+      if (cached != null) _quotas[h.id] = cached;
+    }
+    _refreshQuotas(force: false);
+  }
+
+  Future<void> _refreshQuotas({bool force = false}) async {
+    if (_loadingQuotas) return;
+    setState(() => _loadingQuotas = true);
+    for (final h in widget.client.hostList.where((h) => h.online)) {
+      try {
+        final q = await widget.client.fetchHostQuota(h.id, force: force);
+        if (mounted) {
+          setState(() => _quotas[h.id] = q);
+        }
+      } catch (_) {}
+    }
+    if (mounted) setState(() => _loadingQuotas = false);
+  }
+
+  String _formatResetTime(dynamic ts) {
+    if (ts is! num || ts <= 0) return '';
+    final dt = DateTime.fromMillisecondsSinceEpoch(ts.toInt() * 1000).toLocal();
+    final mm = dt.month.toString().padLeft(2, '0');
+    final dd = dt.day.toString().padLeft(2, '0');
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mi = dt.minute.toString().padLeft(2, '0');
+    return '$mm/$dd $hh:$mi 重置';
+  }
+
+  Widget _quotaBar(String label, int pct, dynamic resetAt) {
+    final color = pct >= 90
+        ? const Color(0xFFEF4444)
+        : (pct >= 70 ? const Color(0xFFFBBF24) : const Color(0xFF34D399));
+    final resetStr = _formatResetTime(resetAt);
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(label,
+                  style: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 11.5)),
+              const Spacer(),
+              Text(
+                '已用 $pct%${resetStr.isNotEmpty ? " · $resetStr" : ""}',
+                style: TextStyle(color: color, fontSize: 11.5, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: (pct / 100.0).clamp(0.0, 1.0),
+              minHeight: 5,
+              backgroundColor: const Color(0xFF27272A),
+              valueColor: AlwaysStoppedAnimation<Color>(color),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuotasSection(CodexClient c) {
+    final onlineHosts = c.hostList.where((h) => h.online).toList();
+    if (onlineHosts.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            const Text(
+              '各主机 AI 额度',
+              style: TextStyle(
+                color: Color(0xFF8E8E93),
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const Spacer(),
+            GestureDetector(
+              onTap: _loadingQuotas ? null : () => _refreshQuotas(force: true),
+              child: Text(
+                _loadingQuotas ? '刷新中…' : '刷新额度',
+                style: const TextStyle(
+                  color: Color(0xFF60A5FA),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        ...onlineHosts.map((h) {
+          final q = _quotas[h.id];
+          final codex = q?['codex'] is Map
+              ? Map<String, dynamic>.from(q!['codex'] as Map)
+              : null;
+          final agy = q?['antigravity'] is Map
+              ? Map<String, dynamic>.from(q!['antigravity'] as Map)
+              : null;
+          final agyLines = ((agy?['lines'] as List?) ?? const [])
+              .map((e) => e.toString())
+              .toList();
+          return Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFF1A1A1E),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFF27272A), width: 0.8),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        color: c.hostColor(h.id),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '${c.hostShortLabel(h.id)} (${h.name})',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const Spacer(),
+                    if (codex != null &&
+                        (codex['planType']?.toString().isNotEmpty ?? false))
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 1.5),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF27272A),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          codex['planType'].toString().toUpperCase(),
+                          style: const TextStyle(
+                            color: Color(0xFFA1A1AA),
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                if (q == null)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 6),
+                    child: Text('正在查询额度…',
+                        style: TextStyle(color: Color(0xFF71717A), fontSize: 11.5)),
+                  )
+                else ...[
+                  if (codex?['loggedIn'] == true) ...[
+                    if (codex?['primaryUsedPct'] is num)
+                      _quotaBar(
+                        'Codex 5小时窗口',
+                        (codex!['primaryUsedPct'] as num).toInt(),
+                        codex['primaryResetAt'],
+                      ),
+                    if (codex?['secondaryUsedPct'] is num)
+                      _quotaBar(
+                        'Codex 7天周额度',
+                        (codex!['secondaryUsedPct'] as num).toInt(),
+                        codex['secondaryResetAt'],
+                      ),
+                  ] else
+                    const Padding(
+                      padding: EdgeInsets.only(top: 6),
+                      child: Text('Codex / ChatGPT：未登录 OAuth',
+                          style: TextStyle(color: Color(0xFF71717A), fontSize: 11.5)),
+                    ),
+                  if (agy?['loggedIn'] == true && agyLines.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    const Text('Antigravity (Gemini / Claude)',
+                        style: TextStyle(
+                            color: Color(0xFF60A5FA),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 3),
+                    ...agyLines.take(4).map((line) => Text(
+                          line,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              color: Color(0xFFD4D4D8), fontSize: 11),
+                        )),
+                  ],
+                ],
+              ],
+            ),
+          );
+        }),
+      ],
+    );
   }
 
   @override
@@ -317,6 +529,7 @@ class _ConnectionSheetState extends State<ConnectionSheet> {
                     ),
                   ),
                 ],
+                _buildQuotasSection(c),
                 const SizedBox(height: 10),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,

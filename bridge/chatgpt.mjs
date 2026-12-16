@@ -14,6 +14,8 @@ export function createChatGptModule(codexHome) {
   let cachedAt = 0;
   let cachedModels = [];
   let cachedModelsAt = 0;
+  let cachedQuota = null;
+  let cachedQuotaAt = 0;
 
   function readToken() {
     try {
@@ -229,6 +231,49 @@ export function createChatGptModule(codexHome) {
     };
   }
 
+  async function getQuota(force = false) {
+    if (!force && cachedQuota && Date.now() - cachedQuotaAt < 60_000) {
+      return cachedQuota;
+    }
+    const token = readToken();
+    if (!token) {
+      return { loggedIn: false };
+    }
+    try {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 8000);
+      const resp = await fetch('https://chatgpt.com/backend-api/wham/usage', {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'User-Agent': 'CodexDesktop/1.0',
+        },
+        signal: ac.signal,
+      });
+      clearTimeout(timer);
+      if (!resp.ok) {
+        return cachedQuota || { loggedIn: true, error: `HTTP ${resp.status}` };
+      }
+      const d = await resp.json();
+      const rl = d?.rate_limit || {};
+      const pw = rl.primary_window || {};
+      const sw = rl.secondary_window || {};
+      cachedQuota = {
+        loggedIn: true,
+        planType: String(d?.plan_type || ''),
+        allowed: rl.allowed !== false,
+        limitReached: rl.limit_reached === true,
+        primaryUsedPct: typeof pw.used_percent === 'number' ? pw.used_percent : null,
+        primaryResetAt: typeof pw.reset_at === 'number' ? pw.reset_at : null,
+        secondaryUsedPct: typeof sw.used_percent === 'number' ? sw.used_percent : null,
+        secondaryResetAt: typeof sw.reset_at === 'number' ? sw.reset_at : null,
+      };
+      cachedQuotaAt = Date.now();
+      return cachedQuota;
+    } catch (err) {
+      return cachedQuota || { loggedIn: true, error: err.message };
+    }
+  }
+
   return {
     readToken,
     ensureChatWorkspace,
@@ -236,5 +281,6 @@ export function createChatGptModule(codexHome) {
     readConversation,
     listModels,
     sendDirectMessage,
+    getQuota,
   };
 }

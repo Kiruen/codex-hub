@@ -73,6 +73,8 @@ export function createAntigravityProvider() {
   let cachedModels = null;
   let cachedAt = 0;
   let cachedLoggedIn = false;
+  let cachedUsage = null;
+  let cachedUsageAt = 0;
   const activeProcs = new Map(); // threadId -> ChildProcess
   const threadConvMap = new Map(); // threadId -> agy conversationId
 
@@ -280,6 +282,33 @@ export function createAntigravityProvider() {
     return false;
   }
 
+  async function getUsage(force = false) {
+    if (!force && cachedUsage && Date.now() - cachedUsageAt < 60_000) {
+      return cachedUsage;
+    }
+    const bin = findBinary();
+    if (!bin) {
+      return { available: false, loggedIn: false, lines: [] };
+    }
+    const res = await new Promise((resolve) => {
+      execFile(bin, ['usage'], { timeout: 10_000, windowsHide: true }, (err, stdout, stderr) => {
+        const out = `${stdout || ''}\n${stderr || ''}`;
+        if (err || /please sign in|authentication required/i.test(out)) {
+          resolve({ available: true, loggedIn: false, lines: [] });
+          return;
+        }
+        const lines = String(stdout || '')
+          .split(/\r?\n/)
+          .map((l) => l.replace(/\x1b\[[0-9;]*m/g, '').trim())
+          .filter((l) => l && !/^fetching/i.test(l));
+        resolve({ available: true, loggedIn: true, lines: lines.slice(0, 12) });
+      });
+    });
+    cachedUsage = res;
+    cachedUsageAt = Date.now();
+    return res;
+  }
+
   function resetConversation(threadId) {
     threadConvMap.delete(threadId);
   }
@@ -292,5 +321,6 @@ export function createAntigravityProvider() {
     sendTurn,
     interrupt,
     resetConversation,
+    getUsage,
   };
 }

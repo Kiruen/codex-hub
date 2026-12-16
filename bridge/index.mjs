@@ -1012,6 +1012,14 @@ async function handleRequest(method, params, source, clientWs) {
     const messageId = String(params?.messageId || randomUUID());
     return deliver({ ...params, cwd: ws }, true, messageId);
   }
+  if (method === 'quota.get') {
+    const force = params?.force === true;
+    const [codexQuota, agyUsage] = await Promise.all([
+      chatgpt.getQuota(force),
+      antigravity.getUsage(force),
+    ]);
+    return { codex: codexQuota, antigravity: agyUsage };
+  }
   if (method === 'providers.list') {
     const force = params?.force === true;
     const cachePath = join(codexHome, 'models_cache.json');

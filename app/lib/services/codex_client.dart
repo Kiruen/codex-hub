@@ -107,6 +107,7 @@ class CodexClient extends ChangeNotifier {
   final Map<String, Map<String, dynamic>> _mentionCatalogCache = {};
   final Map<String, List<Map<String, dynamic>>> _hostModelsCache = {};
   final Map<String, List<Map<String, dynamic>>> _hostProvidersCache = {};
+  final Map<String, Map<String, dynamic>> _hostQuotaCache = {};
   final Map<String, Map<String, dynamic>> modelUsage = {};
   final Map<String, Map<String, dynamic>> mentionUsage = {};
 
@@ -1321,6 +1322,26 @@ class CodexClient extends ChangeNotifier {
 
   List<Map<String, dynamic>>? getCachedHostProviders(String hostId) =>
       _hostProvidersCache[hostId];
+
+  Map<String, dynamic>? getCachedHostQuota(String hostId) =>
+      _hostQuotaCache[hostId];
+
+  Future<Map<String, dynamic>> fetchHostQuota(
+    String hostId, {
+    bool force = false,
+  }) async {
+    if (!force && _hostQuotaCache.containsKey(hostId)) {
+      return _hostQuotaCache[hostId]!;
+    }
+    final res = await request(
+      hostId,
+      'quota.get',
+      {'force': force},
+      timeout: const Duration(seconds: 12),
+    );
+    _hostQuotaCache[hostId] = res;
+    return res;
+  }
 
   Future<List<Map<String, dynamic>>> fetchHostProviders(
     String hostId, {

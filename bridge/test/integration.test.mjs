@@ -249,6 +249,20 @@ test('WS RPC: file.read reads existing README.md cleanly', async (t) => {
   }
 });
 
+test('WS RPC: quota.get returns codex and antigravity quota objects', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const res = await rpc(ws, 'i-quota', 'quota.get');
+    assert.equal(res.error, undefined);
+    assert.equal(typeof res.result?.codex, 'object');
+    assert.equal(typeof res.result?.antigravity, 'object');
+  } finally {
+    ws.close();
+  }
+});
+
 test('WS RPC: multi-observer concurrent connections both receive welcome & state', async (t) => {
   const ctx = await getLiveContext(t);
   if (!ctx) return;
