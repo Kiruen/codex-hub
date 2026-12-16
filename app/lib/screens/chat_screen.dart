@@ -63,6 +63,29 @@ class _ChatScreenState extends State<ChatScreen> {
   String _selectedProvider = 'codex';
   String? _selectedModel; // null = host default
   String? _selectedEffort; // null = host default
+  String? _quotedReplyText;
+  String? _quotedReplyAuthor;
+  int? _editingMessageIndex;
+
+  void _insertInlineToken(String token) {
+    final text = _inputCtrl.text;
+    final sel = _inputCtrl.selection;
+    final start =
+        (sel.isValid && sel.start >= 0 && sel.start <= text.length)
+            ? sel.start
+            : text.length;
+    final end = (sel.isValid && sel.end >= start && sel.end <= text.length)
+        ? sel.end
+        : start;
+    final prefix =
+        (start > 0 && !text.substring(0, start).endsWith(' ')) ? ' ' : '';
+    final insert = '$prefix$token ';
+    final next = text.replaceRange(start, end, insert);
+    _inputCtrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + insert.length),
+    );
+  }
 
   late String _threadId;
   late String _activeHostId;
@@ -310,7 +333,12 @@ class _ChatScreenState extends State<ChatScreen> {
         ));
       }
       if (mounted) {
-        setState(() => _pendingAttachments.addAll(added));
+        setState(() {
+          _pendingAttachments.addAll(added);
+          for (final a in added) {
+            _insertInlineToken('[${a.name}]');
+          }
+        });
       }
     } catch (e) {
       if (mounted) setState(() => _error = '选择图片失败: $e');
@@ -332,6 +360,7 @@ class _ChatScreenState extends State<ChatScreen> {
             mime: _guessMime(f.name),
             bytes: bytes,
           ));
+          _insertInlineToken('[${f.name}]');
         });
       }
     } catch (e) {
@@ -368,7 +397,12 @@ class _ChatScreenState extends State<ChatScreen> {
         ));
       }
       if (mounted) {
-        setState(() => _pendingAttachments.addAll(added));
+        setState(() {
+          _pendingAttachments.addAll(added);
+          for (final a in added) {
+            _insertInlineToken('[${a.name}]');
+          }
+        });
       }
     } catch (e) {
       if (mounted) setState(() => _error = '选择文件失败: $e');
@@ -515,16 +549,35 @@ class _ChatScreenState extends State<ChatScreen> {
     ].where((s) => s.isNotEmpty).join('\n');
 
     final localId = 'local-${DateTime.now().microsecondsSinceEpoch}';
+    final quoteText = _quotedReplyText;
+    final editIdx = _editingMessageIndex;
+    final effectivePrompt = [
+      if (editIdx != null)
+        '[System note: The user edited their previous message; treat this revised message as replacing the prior turn.]',
+      if (quoteText != null && quoteText.isNotEmpty)
+        '<quoted_message>\n$quoteText\n</quoted_message>',
+      rawText,
+    ].where((s) => s.isNotEmpty).join('\n\n');
+
     setState(() {
       _sending = true;
       _error = null;
       _pendingAttachments.clear();
       _pendingMentions.clear();
+      _quotedReplyText = null;
+      _quotedReplyAuthor = null;
+      _editingMessageIndex = null;
+      if (editIdx != null && editIdx >= 0 && editIdx < _items.length) {
+        _items.removeRange(editIdx, _items.length);
+      }
       _items.add(ChatItem(
         id: localId,
         kind: 'user',
         text: displayBubble,
         status: 'completed',
+        annotations: quoteText != null && quoteText.isNotEmpty
+            ? [quoteText]
+            : const [],
         attachments: atts
             .map((a) => ChatAttachment(
                   kind: a.kind,
@@ -539,10 +592,12 @@ class _ChatScreenState extends State<ChatScreen> {
 
     try {
       final finalText = mentions.isEmpty
-          ? rawText
+          ? effectivePrompt
           : await widget.client.compileMentionsPrompt(
               targetHostId: widget.thread.hostId,
-              userText: rawText.isEmpty ? '请结合以上引用内容继续处理。' : rawText,
+              userText: effectivePrompt.isEmpty
+                  ? '请结合以上引用内容继续处理。'
+                  : effectivePrompt,
               mentions: mentions
                   .map((m) => {
                         'kind': m.kind,
@@ -1612,18 +1667,10 @@ class _ChatScreenState extends State<ChatScreen> {
                       tooltip: '引用回复',
                       onTap: () {
                         HapticFeedback.selectionClick();
-                        final snippet = item.text.trim().length > 140
-                            ? '${item.text.trim().substring(0, 140)}…'
-                            : item.text.trim();
-                        final quoted = snippet
-                            .split('\n')
-                            .map((l) => '> $l')
-                            .join('\n');
-                        final cur = _inputCtrl.text;
-                        _inputCtrl.text =
-                            cur.isEmpty ? '$quoted\n\n' : '$cur\n$quoted\n\n';
-                        _inputCtrl.selection = TextSelection.collapsed(
-                            offset: _inputCtrl.text.length);
+                        setState(() {
+                          _quotedReplyAuthor = '回复助手';
+                          _quotedReplyText = item.text.trim();
+                        });
                         _focusNode.requestFocus();
                       },
                     ),
@@ -1752,10 +1799,14 @@ class _ChatScreenState extends State<ChatScreen> {
             ListTile(
               leading: const Icon(Icons.edit_outlined,
                   color: Colors.white, size: 20),
-              title: const Text('编辑消息',
+              title: const Text('编辑并回退重发',
                   style: TextStyle(color: Colors.white, fontSize: 15)),
               onTap: () {
                 Navigator.pop(ctx);
+                final idx = _items.indexOf(item);
+                setState(() {
+                  _editingMessageIndex = idx >= 0 ? idx : null;
+                });
                 _inputCtrl.text = item.text;
                 _inputCtrl.selection =
                     TextSelection.collapsed(offset: _inputCtrl.text.length);
@@ -1769,16 +1820,10 @@ class _ChatScreenState extends State<ChatScreen> {
                   style: TextStyle(color: Colors.white, fontSize: 15)),
               onTap: () {
                 Navigator.pop(ctx);
-                final snippet = item.text.trim().length > 140
-                    ? '${item.text.trim().substring(0, 140)}…'
-                    : item.text.trim();
-                final quoted =
-                    snippet.split('\n').map((l) => '> $l').join('\n');
-                final cur = _inputCtrl.text;
-                _inputCtrl.text =
-                    cur.isEmpty ? '$quoted\n\n' : '$cur\n$quoted\n\n';
-                _inputCtrl.selection =
-                    TextSelection.collapsed(offset: _inputCtrl.text.length);
+                setState(() {
+                  _quotedReplyAuthor = '回复自己';
+                  _quotedReplyText = item.text.trim();
+                });
                 _focusNode.requestFocus();
               },
             ),
@@ -3042,6 +3087,108 @@ class _ChatScreenState extends State<ChatScreen> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (_editingMessageIndex != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(12, 7, 8, 7),
+              decoration: BoxDecoration(
+                color: const Color(0xFF2D210E),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFF59E0B), width: 0.7),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.history_rounded,
+                      size: 16, color: Color(0xFFFBBF24)),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      '正在编辑消息 · 发送后将回退该节点之后的回复',
+                      style: TextStyle(
+                        color: Color(0xFFFDE68A),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () {
+                      setState(() => _editingMessageIndex = null);
+                      _inputCtrl.clear();
+                    },
+                    child: const Padding(
+                      padding: EdgeInsets.all(4),
+                      child: Icon(Icons.close_rounded,
+                          size: 16, color: Color(0xFFFBBF24)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        if (_quotedReplyText != null && _quotedReplyText!.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(10, 7, 8, 7),
+              decoration: BoxDecoration(
+                color: const Color(0xFF18181C),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFF2E2E34), width: 0.8),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 3,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF38BDF8),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _quotedReplyAuthor ?? '引用回复',
+                          style: const TextStyle(
+                            color: Color(0xFF7DD3FC),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          _quotedReplyText!.replaceAll('\n', ' '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Color(0xFFA1A1AA),
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () => setState(() {
+                      _quotedReplyText = null;
+                      _quotedReplyAuthor = null;
+                    }),
+                    child: const Padding(
+                      padding: EdgeInsets.all(4),
+                      child: Icon(Icons.close_rounded,
+                          size: 15, color: Color(0xFF8E8E93)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         if (hasCustomModel)
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 0, 18, 4),

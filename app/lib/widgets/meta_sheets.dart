@@ -133,6 +133,43 @@ class _ThreadActionSheetState extends State<ThreadActionSheet> {
                 ),
               ],
             ),
+            if (t.cwd.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              GestureDetector(
+                onTap: () {
+                  Clipboard.setData(ClipboardData(text: t.cwd));
+                  HapticFeedback.selectionClick();
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('已复制工作区路径'),
+                      duration: Duration(seconds: 1),
+                      backgroundColor: Color(0xFF262628),
+                    ),
+                  );
+                },
+                child: Row(
+                  children: [
+                    const Icon(Icons.folder_open_rounded,
+                        size: 13, color: Color(0xFF71717A)),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        t.cwd,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFF71717A),
+                          fontSize: 11.5,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ),
+                    const Icon(Icons.copy_rounded,
+                        size: 12, color: Color(0xFF52525B)),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 14),
             Wrap(
               spacing: 8,
