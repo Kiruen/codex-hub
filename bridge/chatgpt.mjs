@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -102,16 +102,51 @@ export function createChatGptModule(codexHome) {
       .filter((n) => n && n.message && n.message.author)
       .sort((a, b) => (a.message.create_time || 0) - (b.message.create_time || 0));
     const messages = [];
+    const assets = [];
+    const seenAssets = new Set();
     for (const n of nodes) {
       const role = n.message.author.role;
       if (role !== 'user' && role !== 'assistant') continue;
       const parts = Array.isArray(n.message.content?.parts)
         ? n.message.content.parts
         : [];
-      const text = parts
-        .filter((p) => typeof p === 'string')
-        .join('\n')
-        .trim();
+      const textParts = [];
+      for (const p of parts) {
+        if (typeof p === 'string') {
+          textParts.push(p);
+        } else if (p && typeof p === 'object') {
+          const ptr = String(p.asset_pointer || '');
+          const m = ptr.match(/(?:file-service|sediment):\/\/(file[_-][A-Za-z0-9_-]+)/);
+          if (m && !seenAssets.has(m[1])) {
+            seenAssets.add(m[1]);
+            const ct = String(p.content_type || '');
+            const kind = ct.includes('image')
+              ? 'image'
+              : (ct.includes('audio') ? 'audio' : 'file');
+            assets.push({
+              fileId: m[1],
+              name: kind === 'image' ? `${m[1]}.png` : (kind === 'audio' ? `${m[1]}.wav` : `${m[1]}.bin`),
+              kind,
+            });
+          }
+        }
+      }
+      const metaAtts = Array.isArray(n.message.metadata?.attachments)
+        ? n.message.metadata.attachments
+        : [];
+      for (const att of metaAtts) {
+        const fid = String(att?.id || '').trim();
+        if (fid && !seenAssets.has(fid)) {
+          seenAssets.add(fid);
+          const name = String(att?.name || fid).trim();
+          const mime = String(att?.mimeType || att?.mime_type || '').toLowerCase();
+          const kind = mime.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(name)
+            ? 'image'
+            : (mime.startsWith('audio/') || /\.(wav|mp3|m4a|ogg|aac)$/i.test(name) ? 'audio' : 'file');
+          assets.push({ fileId: fid, name, kind });
+        }
+      }
+      const text = textParts.join('\n').trim();
       if (!text) continue;
       messages.push({
         role,
@@ -123,7 +158,45 @@ export function createChatGptModule(codexHome) {
       id: convId,
       title: String(data?.title || 'ChatGPT 对话').trim(),
       messages,
+      assets,
     };
+  }
+
+  async function downloadAsset(fileId, destDir, fallbackName) {
+    const token = readToken();
+    if (!token || !fileId) return null;
+    try {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 12_000);
+      const metaResp = await fetch(
+        `https://chatgpt.com/backend-api/files/${encodeURIComponent(fileId)}/download`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'User-Agent': 'CodexDesktop/1.0',
+          },
+          signal: ac.signal,
+        },
+      );
+      clearTimeout(timer);
+      if (!metaResp.ok) return null;
+      const meta = await metaResp.json();
+      const dlUrl = String(meta?.download_url || '').trim();
+      if (!dlUrl) return null;
+      const rawName = String(meta?.file_name || fallbackName || `${fileId}.bin`)
+        .replace(/[\\/:*?"<>|]/g, '_')
+        .trim();
+      const fileResp = await fetch(dlUrl);
+      if (!fileResp.ok) return null;
+      const buf = Buffer.from(await fileResp.arrayBuffer());
+      if (buf.length > 25 * 1024 * 1024) return null; // 25MB safety cap
+      mkdirSync(destDir, { recursive: true });
+      const outPath = join(destDir, rawName);
+      writeFileSync(outPath, buf);
+      return { path: outPath, name: rawName, size: buf.length };
+    } catch {
+      return null;
+    }
   }
 
   async function listModels(force = false) {
@@ -282,5 +355,6 @@ export function createChatGptModule(codexHome) {
     listModels,
     sendDirectMessage,
     getQuota,
+    downloadAsset,
   };
 }

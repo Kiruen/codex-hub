@@ -249,6 +249,24 @@ test('WS RPC: file.read reads existing README.md cleanly', async (t) => {
   }
 });
 
+test('WS RPC: context.bundle writes transcript.md for >4000 char context', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const res = await rpc(ws, 'i-bundle', 'context.bundle', {
+      title: 'Test Huge Context',
+      text: 'Long content '.repeat(400),
+      chatgptAssets: [],
+    });
+    assert.equal(res.error, undefined);
+    assert.ok(res.result?.transcriptPath?.endsWith('transcript.md'));
+    assert.ok(existsSync(res.result.transcriptPath));
+  } finally {
+    ws.close();
+  }
+});
+
 test('WS RPC: quota.get returns codex and antigravity quota objects', async (t) => {
   const ctx = await getLiveContext(t);
   if (!ctx) return;

@@ -1622,18 +1622,58 @@ class CodexClient extends ChangeNotifier {
         sections.add('## Referenced Project (${hostShortLabel(mHostId)}):\n- $title: $path');
       } else if (kind == 'chatgpt') {
         String digest = '(无法拉取 ChatGPT 对话内容)';
+        final assetLines = <String>[];
         try {
           final res = await request(mHostId, 'chatgpt.read', {'conversationId': id},
               timeout: const Duration(seconds: 15));
           final msgs = ((res['messages'] as List?) ?? const []).whereType<Map>().toList();
+          final assets = ((res['assets'] as List?) ?? const []).whereType<Map>().toList();
+          final fullTranscript = msgs.map((it) {
+            final role = it['role'] == 'user' ? 'User' : 'ChatGPT';
+            final txt = (it['text'] ?? '').toString().trim();
+            return '[$role]: $txt';
+          }).join('\n\n');
+
+          if (fullTranscript.length > 4000 || assets.isNotEmpty) {
+            try {
+              final bundle = await request(
+                mHostId,
+                'context.bundle',
+                {
+                  'title': title,
+                  'text': fullTranscript,
+                  'chatgptAssets': assets,
+                },
+                timeout: const Duration(seconds: 30),
+              );
+              final tPath = (bundle['transcriptPath'] ?? '').toString();
+              if (tPath.isNotEmpty) {
+                assetLines.add('- Full transcript saved to file: $tPath');
+              }
+              final dls = ((bundle['downloadedAssets'] as List?) ?? const [])
+                  .whereType<Map>()
+                  .toList();
+              for (final a in dls) {
+                assetLines.add(
+                    '- [${a['kind'] ?? 'file'}] ${a['name']}: ${a['path']}');
+              }
+            } catch (_) {}
+          }
+
           digest = msgs.map((it) {
             final role = it['role'] == 'user' ? 'User' : 'ChatGPT';
             final txt = (it['text'] ?? '').toString().trim();
             final clipped = txt.length > 700 ? '${txt.substring(0, 700)}…' : txt;
             return '[$role]: $clipped';
           }).join('\n');
+          if (digest.length > 3600) {
+            digest = '${digest.substring(0, 3600)}…\n(完整对话已打包到上方 transcript.md 文件)';
+          }
         } catch (_) {}
-        sections.add('## Referenced ChatGPT Conversation ($title · via ${hostShortLabel(mHostId)}):\n$digest');
+        final bundleBlock = assetLines.isNotEmpty
+            ? '\n### Attached Files & Media (read/analyze directly from disk):\n${assetLines.join('\n')}\n'
+            : '';
+        sections.add('## Referenced ChatGPT Conversation ($title · via ${hostShortLabel(mHostId)}):$bundleBlock\n$digest');
       } else if (kind == 'thread') {
         if (mHostId == targetHostId) {
           sameHostRefs.add({'hostId': 'local', 'threadId': id, 'title': title});

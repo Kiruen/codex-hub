@@ -613,6 +613,13 @@ function userInput(params, savedAttachments = []) {
       input.push({ type: 'localImage', path: att.path });
     }
   }
+  if (Array.isArray(params.localImagePaths)) {
+    for (const p of params.localImagePaths) {
+      if (typeof p === 'string' && p && existsSync(p)) {
+        input.push({ type: 'localImage', path: p });
+      }
+    }
+  }
   return input;
 }
 
@@ -641,7 +648,17 @@ async function deliver(params, newThread, messageId) {
     if (!cwd) throw new Error('没有可用的项目路径');
     const response = await app.call('thread/start', { cwd, ephemeral: false });
     threadId = response.thread.id;
-    const previewText = (params.text || '').trim() || (savedAttachments[0]?.name ? `[附件] ${savedAttachments[0].name}` : '新会话');
+    const rawTextForTitle = (params.text || '').trim();
+    const myReqIdx = rawTextForTitle.lastIndexOf('## My request:');
+    const cleanTitleBase = (
+      myReqIdx >= 0
+        ? rawTextForTitle.slice(myReqIdx + '## My request:'.length)
+        : rawTextForTitle
+    )
+      .replace(/<quoted_message>[\s\S]*?<\/quoted_message>/g, '')
+      .trim();
+    const previewText =
+      cleanTitleBase || (savedAttachments[0]?.name ? `[附件] ${savedAttachments[0].name}` : '新会话');
     freshThreads.set(threadId, {
       id: threadId,
       cwd,
@@ -1011,6 +1028,41 @@ async function handleRequest(method, params, source, clientWs) {
     const ws = chatgpt.ensureChatWorkspace();
     const messageId = String(params?.messageId || randomUUID());
     return deliver({ ...params, cwd: ws }, true, messageId);
+  }
+  if (method === 'context.bundle') {
+    const bundleRoot = join(codexHome, 'context-bundles');
+    const bundleId = `bundle-${Date.now()}-${randomUUID().slice(0, 6)}`;
+    const bundleDir = join(bundleRoot, bundleId);
+    const title = String(params?.title || 'Referenced Context').trim();
+    const fullText = String(params?.text || '');
+    const chatgptAssets = Array.isArray(params?.chatgptAssets) ? params.chatgptAssets : [];
+    const downloadedAssets = [];
+    let transcriptPath = '';
+
+    if (fullText.length > 4000 || chatgptAssets.length > 0) {
+      mkdirSync(bundleDir, { recursive: true });
+    }
+    if (fullText.length > 4000) {
+      transcriptPath = join(bundleDir, 'transcript.md');
+      writeFileSync(transcriptPath, `# ${title}\n\n${fullText}\n`, 'utf8');
+    }
+    for (const asset of chatgptAssets.slice(0, 8)) {
+      const fid = String(asset?.fileId || '').trim();
+      if (!fid) continue;
+      const dl = await chatgpt.downloadAsset(fid, bundleDir, asset?.name);
+      if (dl) {
+        downloadedAssets.push({
+          ...dl,
+          kind: String(asset?.kind || 'file'),
+          isImage: String(asset?.kind || '') === 'image' || /\.(png|jpe?g|webp|gif)$/i.test(dl.name),
+        });
+      }
+    }
+    return {
+      bundleDir: existsSync(bundleDir) ? bundleDir : '',
+      transcriptPath,
+      downloadedAssets,
+    };
   }
   if (method === 'quota.get') {
     const force = params?.force === true;
