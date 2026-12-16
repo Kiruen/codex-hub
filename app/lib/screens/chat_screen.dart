@@ -1069,15 +1069,20 @@ class _ChatScreenState extends State<ChatScreen> {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: GestureDetector(
-          onTap: hasBody
-              ? () => setState(() {
-                    if (expanded) {
-                      _expandedTools.remove(item.id);
-                    } else {
-                      _expandedTools.add(item.id);
-                    }
-                  })
-              : null,
+          onTap: () {
+            if (item.changes.isNotEmpty) {
+              setState(() {
+                if (expanded) {
+                  _expandedTools.remove(item.id);
+                } else {
+                  _expandedTools.add(item.id);
+                }
+              });
+            } else {
+              _openToolDetailSheet(item, header);
+            }
+          },
+          onLongPress: () => _openToolContextMenu(item, header),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             decoration: BoxDecoration(
@@ -1450,6 +1455,190 @@ class _ChatScreenState extends State<ChatScreen> {
               ],
             );
           },
+        ),
+      ),
+    );
+  }
+
+  String? _extractFirstUrl(String text) {
+    final m = RegExp(r'https?://[^\s\)\]>"]+').firstMatch(text);
+    return m?.group(0);
+  }
+
+  void _openToolDetailSheet(ChatItem item, String header) {
+    HapticFeedback.lightImpact();
+    final body = item.kind == 'reasoning'
+        ? item.text
+        : (item.detail?.isNotEmpty == true ? item.detail! : item.text);
+    final url = _extractFirstUrl('$header\n$body');
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF121215),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.68,
+        minChildSize: 0.35,
+        maxChildSize: 0.94,
+        builder: (ctx, scrollCtrl) => Column(
+          children: [
+            const SizedBox(height: 10),
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: const Color(0xFF3A3A3C),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 12, 10, 8),
+              child: Row(
+                children: [
+                  Icon(
+                    item.kind == 'reasoning'
+                        ? Icons.auto_awesome_rounded
+                        : header.startsWith('搜索')
+                            ? Icons.search_rounded
+                            : Icons.terminal_rounded,
+                    size: 18,
+                    color: const Color(0xFFA5B4FC),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      header,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (url != null)
+                    IconButton(
+                      tooltip: '浏览器打开',
+                      icon: const Icon(Icons.open_in_new_rounded,
+                          size: 18, color: Color(0xFF93C5FD)),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _handleMarkdownLink(url, url);
+                      },
+                    ),
+                  IconButton(
+                    tooltip: '复制全部',
+                    icon: const Icon(Icons.copy_rounded,
+                        size: 18, color: Color(0xFFA1A1AA)),
+                    onPressed: () => _copyText(body),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(color: Color(0xFF232328), height: 1),
+            Expanded(
+              child: SingleChildScrollView(
+                controller: scrollCtrl,
+                padding: const EdgeInsets.all(16),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: SelectableText(
+                    body.isEmpty ? '（无额外输出内容）' : body,
+                    style: const TextStyle(
+                      color: Color(0xFFE4E4E7),
+                      fontFamily: 'monospace',
+                      fontSize: 12.5,
+                      height: 1.55,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openToolContextMenu(ChatItem item, String header) {
+    HapticFeedback.mediumImpact();
+    final body = item.kind == 'reasoning'
+        ? item.text
+        : (item.detail?.isNotEmpty == true ? item.detail! : item.text);
+    final url = _extractFirstUrl('$header\n$body');
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF141417),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 10),
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: const Color(0xFF3A3A3C),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(height: 8),
+            ListTile(
+              leading: const Icon(Icons.article_outlined, color: Colors.white),
+              title: const Text('查看完整详情（支持自由选区复制）',
+                  style: TextStyle(color: Colors.white, fontSize: 14.5)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _openToolDetailSheet(item, header);
+              },
+            ),
+            ListTile(
+              leading:
+                  const Icon(Icons.copy_rounded, color: Color(0xFFA5B4FC)),
+              title: const Text('复制标题 / 命令摘要',
+                  style: TextStyle(color: Colors.white, fontSize: 14.5)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _copyText(header);
+              },
+            ),
+            ListTile(
+              leading:
+                  const Icon(Icons.content_copy_rounded, color: Color(0xFF34D399)),
+              title: const Text('复制全部详情与输出',
+                  style: TextStyle(color: Colors.white, fontSize: 14.5)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _copyText(body);
+              },
+            ),
+            if (url != null)
+              ListTile(
+                leading: const Icon(Icons.open_in_new_rounded,
+                    color: Color(0xFF93C5FD)),
+                title: const Text('在浏览器中打开链接',
+                    style: TextStyle(color: Colors.white, fontSize: 14.5)),
+                subtitle: Text(url,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        color: Color(0xFF71717A), fontSize: 12)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _handleMarkdownLink(url, url);
+                },
+              ),
+            const SizedBox(height: 8),
+          ],
         ),
       ),
     );

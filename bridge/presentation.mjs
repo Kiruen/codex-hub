@@ -189,14 +189,27 @@ export function toMobileItem(item, hint, onMediaPath) {
       text = summary || item.text || '';
       break;
     }
-    case 'commandExecution':
+    case 'commandExecution': {
       kind = 'tool';
-      title = item.command ? `命令 · ${item.command}` : '执行命令';
+      const rawCmd = String(item.command || '').trim();
+      const shortCmd = rawCmd
+        .replace(/^"?[^"\s]*?(?:pwsh|powershell|cmd|bash|sh)(?:\.exe)?"?\s+(?:-[a-zA-Z]+\s+)*(?:-Command|-c|\/c)\s+/i, '')
+        .replace(/^['"]|['"]$/g, '')
+        .trim();
+      title = shortCmd ? `命令 · ${shortCmd}` : '执行命令';
       text = title;
+      const parts = [];
+      if (rawCmd) parts.push(`$ ${rawCmd}`);
       if (item.exitCode !== null && item.exitCode !== undefined) {
-        detail = `退出码 ${item.exitCode}`;
+        parts.push(`退出码: ${item.exitCode}`);
       }
+      const out = item.aggregatedOutput || item.output || [item.stdout, item.stderr].filter(Boolean).join('\n');
+      if (typeof out === 'string' && out.trim()) {
+        parts.push('--- 输出 ---\n' + out.trim().slice(0, 12_000));
+      }
+      detail = parts.join('\n\n');
       break;
+    }
     case 'fileChange': {
       kind = 'tool';
       const rawChanges = Array.isArray(item.changes) ? item.changes.slice(0, 30) : [];
@@ -232,16 +245,33 @@ export function toMobileItem(item, hint, onMediaPath) {
       break;
     }
     case 'mcpToolCall':
-    case 'dynamicToolCall':
+    case 'dynamicToolCall': {
       kind = 'tool';
       title = '工具 · ' + [item.server, item.tool].filter(Boolean).join('/');
       text = title;
+      const parts = [];
+      if (item.arguments !== undefined) {
+        try {
+          parts.push('--- 参数 ---\n' + (typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments, null, 2)).slice(0, 6000));
+        } catch {}
+      }
+      if (item.result !== undefined) {
+        try {
+          parts.push('--- 结果 ---\n' + (typeof item.result === 'string' ? item.result : JSON.stringify(item.result, null, 2)).slice(0, 8000));
+        } catch {}
+      }
+      if (item.error) parts.push('--- 错误 ---\n' + String(item.error).slice(0, 2000));
+      detail = parts.join('\n\n');
       break;
-    case 'webSearch':
+    }
+    case 'webSearch': {
       kind = 'tool';
-      title = item.query ? `搜索 · ${item.query}` : '搜索网页';
+      const q = String(item.query || item.url || '').trim();
+      title = q ? `搜索 · ${q}` : '搜索网页';
       text = title;
+      detail = q;
       break;
+    }
     case 'contextCompaction':
       kind = 'system';
       text = '已整理上下文';
