@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/codex_models.dart';
@@ -84,8 +85,19 @@ class _RemoteImageThumbState extends State<RemoteImageThumb> {
         pageBuilder: (_, __, ___) => _ImageLightbox(
           bytes: bytes,
           title: widget.attachment.name,
+          remotePath: widget.attachment.path ?? widget.attachment.url,
         ),
       ),
+    );
+  }
+
+  void _openThumbMenu() {
+    _showImageContextMenu(
+      context: context,
+      title: widget.attachment.name,
+      bytes: _bytes,
+      remotePath: widget.attachment.path ?? widget.attachment.url,
+      onViewFull: _bytes != null ? () => _openLightbox(_bytes!) : null,
     );
   }
 
@@ -94,13 +106,17 @@ class _RemoteImageThumbState extends State<RemoteImageThumb> {
     final att = widget.attachment;
     if (att.url != null &&
         (att.url!.startsWith('http://') || att.url!.startsWith('https://'))) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(14),
-        child: Image.network(
-          att.url!,
-          width: 220,
-          fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => _expiredCard(att.name),
+      return GestureDetector(
+        onLongPress: _openThumbMenu,
+        onSecondaryTap: _openThumbMenu,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: Image.network(
+            att.url!,
+            width: 220,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => _expiredCard(att.name),
+          ),
         ),
       );
     }
@@ -133,6 +149,8 @@ class _RemoteImageThumbState extends State<RemoteImageThumb> {
 
     return GestureDetector(
       onTap: () => _openLightbox(_bytes!),
+      onLongPress: _openThumbMenu,
+      onSecondaryTap: _openThumbMenu,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(14),
         child: ConstrainedBox(
@@ -175,11 +193,197 @@ class _RemoteImageThumbState extends State<RemoteImageThumb> {
   }
 }
 
+Future<void> _saveImageToDownloads(
+    BuildContext context, String name, Uint8List bytes) async {
+  try {
+    final safeName =
+        name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
+    final fileName =
+        safeName.isEmpty ? 'image_${DateTime.now().millisecondsSinceEpoch}.png' : safeName;
+    Directory? dir;
+    if (Platform.isAndroid) {
+      dir = Directory('/storage/emulated/0/Download');
+    } else if (Platform.isWindows) {
+      final home = Platform.environment['USERPROFILE'];
+      if (home != null) dir = Directory('$home\\Downloads');
+    } else {
+      final home = Platform.environment['HOME'];
+      if (home != null) dir = Directory('$home/Downloads');
+    }
+    if (dir == null || !await dir.exists()) {
+      dir = Directory.systemTemp;
+    }
+    final outPath = '${dir.path}${Platform.pathSeparator}CodexHub_$fileName';
+    await File(outPath).writeAsBytes(bytes);
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已保存到 $outPath'),
+          duration: const Duration(seconds: 2),
+          backgroundColor: const Color(0xFF262628),
+        ),
+      );
+    }
+  } catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('保存失败: $e'),
+          backgroundColor: const Color(0xFF2A1417),
+        ),
+      );
+    }
+  }
+}
+
+void _showImageContextMenu({
+  required BuildContext context,
+  required String title,
+  Uint8List? bytes,
+  String? remotePath,
+  VoidCallback? onViewFull,
+}) {
+  FocusManager.instance.primaryFocus?.unfocus();
+  HapticFeedback.mediumImpact();
+  final kb = bytes != null ? (bytes.length / 1024).toStringAsFixed(1) : null;
+  showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: const Color(0xFF1C1C1F),
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+    ),
+    builder: (ctx) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(height: 10),
+          Container(
+            width: 36,
+            height: 4,
+            decoration: BoxDecoration(
+              color: const Color(0xFF3A3A3C),
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+            child: Row(
+              children: [
+                const Icon(Icons.image_outlined,
+                    size: 17, color: Color(0xFFA5B4FC)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (kb != null)
+                  Text(
+                    '$kb KB',
+                    style: const TextStyle(
+                        color: Color(0xFF8E8E93), fontSize: 12),
+                  ),
+              ],
+            ),
+          ),
+          if (onViewFull != null)
+            ListTile(
+              leading: const Icon(Icons.zoom_in_rounded,
+                  color: Colors.white, size: 20),
+              title: const Text('查看高清原图',
+                  style: TextStyle(color: Colors.white, fontSize: 14.5)),
+              onTap: () {
+                Navigator.pop(ctx);
+                onViewFull();
+              },
+            ),
+          if (bytes != null)
+            ListTile(
+              leading: const Icon(Icons.download_rounded,
+                  color: Color(0xFF34D399), size: 20),
+              title: const Text('保存到本地 (Download)',
+                  style: TextStyle(color: Colors.white, fontSize: 14.5)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _saveImageToDownloads(context, title, bytes);
+              },
+            ),
+          ListTile(
+            leading:
+                const Icon(Icons.copy_rounded, color: Colors.white, size: 20),
+            title: const Text('复制图片文件名',
+                style: TextStyle(color: Colors.white, fontSize: 14.5)),
+            onTap: () {
+              Navigator.pop(ctx);
+              Clipboard.setData(ClipboardData(text: title));
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('已复制文件名'),
+                  duration: Duration(seconds: 1),
+                  backgroundColor: Color(0xFF262628),
+                ),
+              );
+            },
+          ),
+          if (remotePath != null && remotePath.isNotEmpty)
+            ListTile(
+              leading: const Icon(Icons.link_rounded,
+                  color: Color(0xFF60A5FA), size: 20),
+              title: const Text('复制路径 / 链接',
+                  style: TextStyle(color: Colors.white, fontSize: 14.5)),
+              subtitle: Text(
+                remotePath,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    color: Color(0xFF71717A), fontSize: 11.5),
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                Clipboard.setData(ClipboardData(text: remotePath));
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('已复制路径'),
+                    duration: Duration(seconds: 1),
+                    backgroundColor: Color(0xFF262628),
+                  ),
+                );
+              },
+            ),
+          const SizedBox(height: 8),
+        ],
+      ),
+    ),
+  );
+}
+
 class _ImageLightbox extends StatelessWidget {
   final Uint8List bytes;
   final String title;
+  final String? remotePath;
 
-  const _ImageLightbox({required this.bytes, required this.title});
+  const _ImageLightbox({
+    required this.bytes,
+    required this.title,
+    this.remotePath,
+  });
+
+  void _openMenu(BuildContext context) {
+    _showImageContextMenu(
+      context: context,
+      title: title,
+      bytes: bytes,
+      remotePath: remotePath,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -192,12 +396,23 @@ class _ImageLightbox extends StatelessWidget {
           title,
           style: const TextStyle(fontSize: 14, color: Color(0xFFD4D4D8)),
         ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.more_vert_rounded),
+            tooltip: '图片菜单',
+            onPressed: () => _openMenu(context),
+          ),
+        ],
       ),
-      body: Center(
-        child: InteractiveViewer(
-          minScale: 0.6,
-          maxScale: 5.0,
-          child: Image.memory(bytes, fit: BoxFit.contain),
+      body: GestureDetector(
+        onLongPress: () => _openMenu(context),
+        onSecondaryTap: () => _openMenu(context),
+        child: Center(
+          child: InteractiveViewer(
+            minScale: 0.6,
+            maxScale: 5.0,
+            child: Image.memory(bytes, fit: BoxFit.contain),
+          ),
         ),
       ),
     );
