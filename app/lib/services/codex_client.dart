@@ -1259,6 +1259,57 @@ class CodexClient extends ChangeNotifier {
     );
   }
 
+  Future<Map<String, dynamic>> startChatGptThread(
+    String hostId,
+    String text, {
+    List<PendingAttachment> attachments = const [],
+    String? model,
+    String? reasoningEffort,
+  }) async {
+    final messageId =
+        'cg-${DateTime.now().microsecondsSinceEpoch}-${_reqSerial + 1}';
+    return request(
+      hostId,
+      'chatgpt.start',
+      {
+        'text': text,
+        'messageId': messageId,
+        if (attachments.isNotEmpty)
+          'attachments': _encodeAttachments(attachments),
+        if (model != null && model.isNotEmpty) 'model': model,
+        if (reasoningEffort != null && reasoningEffort.isNotEmpty)
+          'reasoningEffort': reasoningEffort,
+      },
+      timeout: const Duration(seconds: 40),
+    );
+  }
+
+  final Map<String, List<Map<String, dynamic>>> _chatGptListCache = {};
+
+  List<Map<String, dynamic>> getCachedChatGptList(String hostId) =>
+      _chatGptListCache[hostId] ?? const [];
+
+  Future<List<Map<String, dynamic>>> listChatGptConversations(
+    String hostId, {
+    bool force = false,
+  }) async {
+    if (!force && _chatGptListCache.containsKey(hostId)) {
+      return _chatGptListCache[hostId]!;
+    }
+    final res = await request(
+      hostId,
+      'chatgpt.list',
+      {'force': force},
+      timeout: const Duration(seconds: 12),
+    );
+    final list = ((res['conversations'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    _chatGptListCache[hostId] = list;
+    return list;
+  }
+
   Future<void> respondPrompt(
       String hostId, String promptId, Map<String, dynamic> result) async {
     await request(hostId, 'thread.respondPrompt', {

@@ -20,6 +20,7 @@ class ChatScreen extends StatefulWidget {
   final CodexThread thread;
   final bool embedded;
   final String? initialAction;
+  final bool initialChatGptMode;
 
   const ChatScreen({
     super.key,
@@ -27,6 +28,7 @@ class ChatScreen extends StatefulWidget {
     required this.thread,
     this.embedded = false,
     this.initialAction,
+    this.initialChatGptMode = false,
   });
 
   @override
@@ -62,12 +64,14 @@ class _ChatScreenState extends State<ChatScreen> {
   String? _selectedEffort; // null = host default
 
   late String _threadId;
+  late bool _isChatGptDraft;
   bool get _isDraft => _threadId.isEmpty;
 
   @override
   void initState() {
     super.initState();
     _threadId = widget.thread.id;
+    _isChatGptDraft = widget.initialChatGptMode;
     _title = widget.thread.title;
     _status = widget.thread.status;
     widget.client.addThreadEventListener(_onThreadEvent);
@@ -541,14 +545,22 @@ class _ChatScreenState extends State<ChatScreen> {
                   .toList(),
             );
       if (_isDraft) {
-        final res = await widget.client.startThread(
-          widget.thread.hostId,
-          widget.thread.cwd,
-          finalText,
-          attachments: atts,
-          model: _selectedModel,
-          reasoningEffort: _selectedEffort,
-        );
+        final res = _isChatGptDraft
+            ? await widget.client.startChatGptThread(
+                widget.thread.hostId,
+                finalText,
+                attachments: atts,
+                model: _selectedModel,
+                reasoningEffort: _selectedEffort,
+              )
+            : await widget.client.startThread(
+                widget.thread.hostId,
+                widget.thread.cwd,
+                finalText,
+                attachments: atts,
+                model: _selectedModel,
+                reasoningEffort: _selectedEffort,
+              );
         final newId = (res['threadId'] ?? '').toString();
         if (newId.isNotEmpty) {
           _threadId = newId;
@@ -1010,8 +1022,70 @@ class _ChatScreenState extends State<ChatScreen> {
                           size: 16, color: Color(0xFF8E8E93)),
                     ],
                   ),
-                  const SizedBox(height: 2),
-                  Row(
+                  if (_isDraft)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Row(
+                        children: [
+                          GestureDetector(
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _isChatGptDraft = false);
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: !_isChatGptDraft
+                                    ? const Color(0xFF2563EB)
+                                    : const Color(0xFF1C1C1F),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '💻 Codex',
+                                style: TextStyle(
+                                  color: !_isChatGptDraft
+                                      ? Colors.white
+                                      : const Color(0xFF8E8E93),
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          GestureDetector(
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _isChatGptDraft = true);
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: _isChatGptDraft
+                                    ? const Color(0xFF10B981)
+                                    : const Color(0xFF1C1C1F),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '💬 ChatGPT',
+                                style: TextStyle(
+                                  color: _isChatGptDraft
+                                      ? Colors.white
+                                      : const Color(0xFF8E8E93),
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else ...[
+                    const SizedBox(height: 2),
+                    Row(
                     children: [
                       Container(
                         width: 6,
@@ -1037,6 +1111,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                     ],
                   ),
+                  ],
                 ],
               ),
             ),

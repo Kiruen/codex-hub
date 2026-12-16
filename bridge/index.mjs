@@ -7,8 +7,10 @@ import { basename, extname, join, relative } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AppServer, RpcError } from './rpc.mjs';
 import { boundDelta, guessMime, toMobileItem, visibleItemTypes } from './presentation.mjs';
+import { createChatGptModule } from './chatgpt.mjs';
 
 const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
+const chatgpt = createChatGptModule(codexHome);
 const hostId = process.env.BRIDGE_ID || hostname().toLowerCase().replace(/[^a-z0-9_.-]/g, '-');
 const hostName = process.env.BRIDGE_NAME || hostname();
 const directPort = Number(process.env.DIRECT_PORT || 17880);
@@ -935,9 +937,19 @@ async function handleRequest(method, params, source, clientWs) {
       (s) => !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q),
     );
     const files = listWorkspaceFiles(cwd, query, 100);
-    const allChatGpt = await listChatGptConversations(force);
+    const allChatGpt = await chatgpt.listConversations(force);
     const chatgptChats = allChatGpt.filter((c) => !q || c.title.toLowerCase().includes(q));
     return { skills, files, chatgptChats };
+  }
+  if (method === 'chatgpt.list') {
+    const force = params?.force === true;
+    const conversations = await chatgpt.listConversations(force);
+    return { conversations, workspace: chatgpt.ensureChatWorkspace() };
+  }
+  if (method === 'chatgpt.start') {
+    const ws = chatgpt.ensureChatWorkspace();
+    const messageId = String(params?.messageId || randomUUID());
+    return deliver({ ...params, cwd: ws }, true, messageId);
   }
   if (method === 'models.list') {
     const cachePath = join(codexHome, 'models_cache.json');
@@ -961,7 +973,7 @@ async function handleRequest(method, params, source, clientWs) {
   if (method === 'chatgpt.read') {
     const convId = String(params?.conversationId || '').trim();
     if (!convId) throw new Error('缺少 ChatGPT 对话 ID');
-    return readChatGptConversation(convId);
+    return chatgpt.readConversation(convId);
   }
   if (method === 'file.read') {
     let rawPath = String(params?.path || '').trim();

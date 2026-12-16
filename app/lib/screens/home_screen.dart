@@ -32,6 +32,9 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _onlyActive = false;
   bool _showHidden = false;
   bool _groupByProject = false;
+  bool _onlyChatGpt = false;
+  List<Map<String, dynamic>> _cloudChatGptList = [];
+  bool _loadingChatGpt = false;
   final Set<String> _collapsedSections = {};
 
   String? _newThreadHostId;
@@ -340,6 +343,202 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<void> _loadCloudChatGpt({bool force = false}) async {
+    if (_loadingChatGpt) return;
+    setState(() => _loadingChatGpt = true);
+    final merged = <Map<String, dynamic>>[];
+    final seen = <String>{};
+    for (final h in widget.client.hostList.where((h) => h.online)) {
+      try {
+        final list = await widget.client
+            .listChatGptConversations(h.id, force: force);
+        for (final item in list) {
+          final id = item['id']?.toString() ?? '';
+          if (id.isEmpty || !seen.add(id)) continue;
+          merged.add({...item, 'hostId': h.id});
+        }
+      } catch (_) {}
+    }
+    merged.sort((a, b) =>
+        ((b['updatedAt'] as num?) ?? 0).compareTo((a['updatedAt'] as num?) ?? 0));
+    if (mounted) {
+      setState(() {
+        _cloudChatGptList = merged;
+        _loadingChatGpt = false;
+      });
+    }
+  }
+
+  Future<void> _openCloudChatGptReader(Map<String, dynamic> conv) async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    HapticFeedback.lightImpact();
+    final hostId = conv['hostId']?.toString() ?? '';
+    final convId = conv['id']?.toString() ?? '';
+    final title = conv['title']?.toString() ?? 'ChatGPT 对话';
+    if (hostId.isEmpty || convId.isEmpty) return;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF121215),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(ctx).size.height * 0.84,
+          ),
+          child: FutureBuilder<Map<String, dynamic>>(
+            future: widget.client.readChatGptConversation(hostId, convId),
+            builder: (ctx, snap) {
+              final msgs = ((snap.data?['messages'] as List?) ?? const [])
+                  .whereType<Map>()
+                  .toList();
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(height: 10),
+                  Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF3A3A3C),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 12, 12, 8),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF064E3B),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: const Text(
+                            'ChatGPT',
+                            style: TextStyle(
+                              color: Color(0xFF34D399),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            final now =
+                                DateTime.now().millisecondsSinceEpoch ~/ 1000;
+                            final draft = CodexThread(
+                              id: '',
+                              hostId: hostId,
+                              title: '新 ChatGPT 对话',
+                              preview: '',
+                              cwd: '',
+                              projectId: null,
+                              pinned: false,
+                              status: 'idle',
+                              updatedAt: now,
+                              createdAt: now,
+                            );
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => ChatScreen(
+                                  client: widget.client,
+                                  thread: draft,
+                                  initialAction: 'focus',
+                                  initialChatGptMode: true,
+                                ),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.chat_bubble_outline_rounded,
+                              size: 15, color: Color(0xFF34D399)),
+                          label: const Text(
+                            '新聊天',
+                            style: TextStyle(
+                                color: Color(0xFF34D399), fontSize: 12.5),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(color: Color(0xFF232328), height: 1),
+                  if (snap.connectionState == ConnectionState.waiting)
+                    const Padding(
+                      padding: EdgeInsets.all(40),
+                      child: CodexArcSpinner(size: 26),
+                    )
+                  else if (snap.hasError)
+                    Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        '读取失败: ${snap.error}',
+                        style: const TextStyle(color: Color(0xFFFCA5A5)),
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(18, 12, 18, 24),
+                        itemCount: msgs.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 12),
+                        itemBuilder: (_, i) {
+                          final m = msgs[i];
+                          final isUser = m['role'] == 'user';
+                          final text = m['text']?.toString() ?? '';
+                          return Align(
+                            alignment: isUser
+                                ? Alignment.centerRight
+                                : Alignment.centerLeft,
+                            child: Container(
+                              constraints: const BoxConstraints(maxWidth: 320),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 13, vertical: 10),
+                              decoration: BoxDecoration(
+                                color: isUser
+                                    ? const Color(0xFF26262A)
+                                    : const Color(0xFF1A1A1E),
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: SelectableText(
+                                text,
+                                style: const TextStyle(
+                                  color: Color(0xFFE5E5EA),
+                                  fontSize: 14,
+                                  height: 1.48,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
   List<CodexThread> _filteredThreads() {
     final c = widget.client;
     var list = c.allThreads.where((t) {
@@ -358,6 +557,10 @@ class _HomeScreenState extends State<HomeScreen> {
         if (key != _selectedProjectKey) return false;
       }
       if (_onlyActive && !t.isActive) return false;
+      if (_onlyChatGpt &&
+          !t.cwd.toLowerCase().contains('chatgpt-chats')) {
+        return false;
+      }
       if (_onlyUnread && !c.isThreadUnread(t)) return false;
       if (_selectedTag != null && !meta.tags.contains(_selectedTag)) {
         return false;
@@ -1028,6 +1231,29 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(width: 6),
           _pill(
+            selected: _onlyChatGpt,
+            onTap: () {
+              HapticFeedback.selectionClick();
+              setState(() => _onlyChatGpt = !_onlyChatGpt);
+              if (_onlyChatGpt) _loadCloudChatGpt();
+            },
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.chat_bubble_outline_rounded,
+                  size: 13.5,
+                  color: _onlyChatGpt
+                      ? const Color(0xFF34D399)
+                      : const Color(0xFFA1A1AA),
+                ),
+                const SizedBox(width: 5),
+                const Text('ChatGPT'),
+              ],
+            ),
+          ),
+          const SizedBox(width: 6),
+          _pill(
             selected: _groupByProject,
             onTap: () => setState(() => _groupByProject = !_groupByProject),
             child: Row(
@@ -1105,6 +1331,175 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildThreadList(List<_ThreadSection> sections) {
     if (!widget.client.initialized) {
       return const Center(child: CodexArcSpinner(size: 26, strokeWidth: 2.4));
+    }
+
+    if (_onlyChatGpt) {
+      final filteredCloud = _searchQuery.isEmpty
+          ? _cloudChatGptList
+          : _cloudChatGptList
+              .where((c) => (c['title']?.toString() ?? '')
+                  .toLowerCase()
+                  .contains(_searchQuery.toLowerCase()))
+              .toList();
+      final onlineHost =
+          widget.client.hostList.where((h) => h.online).firstOrNull;
+      return ListView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics()),
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 98),
+        children: [
+          Row(
+            children: [
+              const Text(
+                'ChatGPT 对话',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const Spacer(),
+              if (onlineHost != null)
+                TextButton.icon(
+                  onPressed: () {
+                    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+                    final draft = CodexThread(
+                      id: '',
+                      hostId: onlineHost.id,
+                      title: '新 ChatGPT 对话',
+                      preview: '',
+                      cwd: '',
+                      projectId: null,
+                      pinned: false,
+                      status: 'idle',
+                      updatedAt: now,
+                      createdAt: now,
+                    );
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => ChatScreen(
+                          client: widget.client,
+                          thread: draft,
+                          initialAction: 'focus',
+                          initialChatGptMode: true,
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.add_rounded,
+                      size: 16, color: Color(0xFF34D399)),
+                  label: const Text(
+                    '新建 ChatGPT',
+                    style: TextStyle(color: Color(0xFF34D399), fontSize: 13),
+                  ),
+                ),
+            ],
+          ),
+          ...sections.expand((s) => s.threads).map(_buildThreadTile),
+          if (_loadingChatGpt && filteredCloud.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 40),
+              child: Center(child: CodexArcSpinner(size: 24)),
+            )
+          else if (filteredCloud.isNotEmpty) ...[
+            const Padding(
+              padding: EdgeInsets.fromLTRB(2, 16, 2, 8),
+              child: Text(
+                'ChatGPT 云端历史',
+                style: TextStyle(
+                  color: Color(0xFF8E8E93),
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            ...filteredCloud.map((conv) {
+              final title = conv['title']?.toString() ?? '未命名 ChatGPT 对话';
+              final hid = conv['hostId']?.toString() ?? '';
+              final ts = (conv['updatedAt'] as num?)?.toInt() ?? 0;
+              final timeStr = ts > 0
+                  ? _formatTime(DateTime.fromMillisecondsSinceEpoch(ts * 1000))
+                  : '';
+              return InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => _openCloudChatGptReader(conv),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.chat_bubble_outline_rounded,
+                          color: Color(0xFF34D399), size: 17),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xFFF4F4F5),
+                                fontSize: 15,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Row(
+                              children: [
+                                const Text(
+                                  'ChatGPT 云端',
+                                  style: TextStyle(
+                                    color: Color(0xFF34D399),
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                                if (hid.isNotEmpty) ...[
+                                  const Text(' · ',
+                                      style: TextStyle(
+                                          color: Color(0xFF52525B),
+                                          fontSize: 11.5)),
+                                  Text(
+                                    widget.client.hostShortLabel(hid),
+                                    style: const TextStyle(
+                                      color: Color(0xFF71717A),
+                                      fontSize: 11.5,
+                                    ),
+                                  ),
+                                ],
+                                if (timeStr.isNotEmpty) ...[
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    timeStr,
+                                    style: const TextStyle(
+                                      color: Color(0xFF636366),
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+          ] else if (sections.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 60),
+              child: Center(
+                child: Text(
+                  '暂无 ChatGPT 对话，点右上角新建一个吧',
+                  style: TextStyle(color: Color(0xFF8E8E93), fontSize: 14),
+                ),
+              ),
+            ),
+        ],
+      );
     }
 
     if (sections.isEmpty) {
