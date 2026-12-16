@@ -402,16 +402,20 @@ class _HomeScreenState extends State<HomeScreen> {
     return sections;
   }
 
-  String _formatRelativeTime(int unixTs) {
+  String _formatTime(int unixTs) {
     if (unixTs <= 0) return '';
     final ms = unixTs > 1000000000000 ? unixTs : unixTs * 1000;
-    final diff = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ms));
+    final dt = DateTime.fromMillisecondsSinceEpoch(ms);
+    if (widget.client.exactTime) {
+      String two(int n) => n.toString().padLeft(2, '0');
+      return '${dt.year}-${two(dt.month)}-${two(dt.day)} ${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
+    }
+    final diff = DateTime.now().difference(dt);
     if (diff.inSeconds < 60) return '刚刚';
     if (diff.inMinutes < 60) return '${diff.inMinutes}m';
     if (diff.inHours < 24) return '${diff.inHours}h';
     if (diff.inDays == 1) return '昨天';
     if (diff.inDays < 30) return '${diff.inDays}d';
-    final dt = DateTime.fromMillisecondsSinceEpoch(ms);
     return '${dt.month}/${dt.day}';
   }
 
@@ -1129,7 +1133,7 @@ class _HomeScreenState extends State<HomeScreen> {
         : null;
     final hostLabel = c.hostShortLabel(thread.hostId);
     final hostColor = c.hostColor(thread.hostId);
-    final relTime = _formatRelativeTime(thread.updatedAt);
+    final relTime = _formatTime(thread.updatedAt);
 
     return InkWell(
       borderRadius: BorderRadius.circular(14),
@@ -1238,11 +1242,18 @@ class _HomeScreenState extends State<HomeScreen> {
               padding: const EdgeInsets.only(top: 2),
               child: thread.isActive
                   ? const CodexArcSpinner(size: 18, strokeWidth: 2.0)
-                  : Text(
-                      relTime,
-                      style: const TextStyle(
-                        color: Color(0xFF636366),
-                        fontSize: 11.5,
+                  : GestureDetector(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        c.setExactTime(!c.exactTime);
+                      },
+                      child: Text(
+                        relTime,
+                        style: TextStyle(
+                          color: const Color(0xFF636366),
+                          fontSize: c.exactTime ? 10.5 : 11.5,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
                     ),
             ),

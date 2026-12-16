@@ -308,6 +308,23 @@ class _ConnectionSheetState extends State<ConnectionSheet> {
                   contentPadding: EdgeInsets.zero,
                   activeColor: const Color(0xFFA5B4FC),
                   title: const Text(
+                    '精确时间显示（年月日时分秒）',
+                    style: TextStyle(color: Colors.white, fontSize: 13.5),
+                  ),
+                  subtitle: const Text(
+                    '关闭时显示简洁相对时间，也可直接点击列表右侧时间切换',
+                    style: TextStyle(color: Color(0xFF71717A), fontSize: 11.5),
+                  ),
+                  value: c.exactTime,
+                  onChanged: (v) {
+                    HapticFeedback.selectionClick();
+                    c.setExactTime(v);
+                  },
+                ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  activeColor: const Color(0xFFA5B4FC),
+                  title: const Text(
                     '演示模式（虚拟数据）',
                     style: TextStyle(color: Colors.white, fontSize: 13.5),
                   ),

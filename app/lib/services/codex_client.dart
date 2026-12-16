@@ -78,6 +78,7 @@ class CodexClient extends ChangeNotifier {
   static const _kCache = 'codex_hosts_cache_v1';
   static const _kMetaCache = 'codex_meta_cache_v1';
   static const _kUnreadBaseline = 'codex_unread_baseline_v1';
+  static const _kExactTime = 'codex_exact_time_v1';
 
   List<String> directUrls = List<String>.from(kDefaultDirectEndpoints);
   String relayUrl = kDefaultRelayUrl;
@@ -87,6 +88,7 @@ class CodexClient extends ChangeNotifier {
   String? lastError;
   bool initialized = false;
   bool demoMode = const bool.fromEnvironment('CODEX_DEMO', defaultValue: false);
+  bool exactTime = false;
 
   final Map<String, CodexHost> hosts = {};
   final Map<String, ThreadMeta> threadMeta = {};
@@ -134,6 +136,14 @@ class CodexClient extends ChangeNotifier {
       return directRtts.first;
     }
     return _relayLink.rttMs;
+  }
+
+  Future<void> setExactTime(bool enabled) async {
+    if (exactTime == enabled) return;
+    exactTime = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kExactTime, enabled);
   }
 
   void setDemoMode(bool enabled) {
@@ -498,6 +508,7 @@ class CodexClient extends ChangeNotifier {
       token = savedToken;
     }
     mode = ConnectionMode.fromString(prefs.getString(_kMode));
+    exactTime = prefs.getBool(_kExactTime) ?? false;
 
     final cached = prefs.getString(_kCache);
     if (cached != null && cached.isNotEmpty) {
