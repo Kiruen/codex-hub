@@ -9,10 +9,10 @@ Write-Host "`n=== [2/4] Relay Unit Tests (python unittest) ===" -ForegroundColor
 python -m unittest "$root\relay\test_relay.py" -v
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "`n=== [3/4] Flutter Unit Tests (flutter test) ===" -ForegroundColor Cyan
+Write-Host "`n=== [3/4] Flutter Unit & Widget Tests (flutter test) ===" -ForegroundColor Cyan
 Push-Location "$root\app"
 try {
-    flutter test test/codex_client_test.dart
+    flutter test
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Write-Host "`n=== [4/4] Flutter Static Analysis (flutter analyze) ===" -ForegroundColor Cyan
     flutter analyze --no-fatal-warnings

@@ -312,3 +312,83 @@ test('WS RPC: multi-observer concurrent connections both receive welcome & state
     b.ws.close();
   }
 });
+
+test('WS RPC: file.readBase64 + context.bundle cross-host binary relay round-trip & limit enforcement', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const readme = join(import.meta.dirname, '..', '..', 'README.md');
+    // 1. Read real file as base64
+    const src = await rpc(ws, 'relay-1', 'file.readBase64', { path: readme, maxFileSizeMb: 5 });
+    assert.equal(src.error, undefined);
+    assert.equal(src.result.name, 'README.md');
+    assert.ok(src.result.dataBase64.length > 50);
+
+    // 2. Relay into context.bundle with a malicious path-traversal filename (must be sanitized)
+    const dst = await rpc(ws, 'relay-2', 'context.bundle', {
+      title: 'Binary Relay E2E',
+      maxFileSizeMb: 5,
+      inlineFiles: [
+        { name: '../../evil-escape.md', kind: 'file', dataBase64: src.result.dataBase64 },
+      ],
+    });
+    assert.equal(dst.error, undefined);
+    assert.equal(dst.result.downloadedAssets.length, 1);
+    const writtenPath = dst.result.downloadedAssets[0].path;
+    assert.ok(existsSync(writtenPath));
+    assert.ok(writtenPath.includes(dst.result.bundleId), 'sanitized file must stay inside bundleDir');
+    assert.equal(readFileSync(writtenPath, 'utf8'), readFileSync(readme, 'utf8'));
+
+    // 3. Oversized inlineFile (> maxFileSizeMb) must be skipped gracefully
+    const bigBuf = Buffer.alloc(1.2 * 1024 * 1024, 65).toString('base64');
+    const skipRes = await rpc(ws, 'relay-3', 'context.bundle', {
+      title: 'Oversize Check',
+      maxFileSizeMb: 1,
+      inlineFiles: [{ name: 'too-big.bin', kind: 'file', dataBase64: bigBuf }],
+    });
+    assert.equal(skipRes.error, undefined);
+    assert.equal(skipRes.result.downloadedAssets.length, 0);
+    assert.equal(skipRes.result.skippedAssets.length, 1);
+
+    // 4. Clean up both bundles
+    await rpc(ws, 'relay-del-1', 'context.bundle.delete', { id: dst.result.bundleId });
+    await rpc(ws, 'relay-del-2', 'context.bundle.delete', { id: skipRes.result.bundleId });
+  } finally {
+    ws.close();
+  }
+});
+
+test('WS RPC: context.bundle.delete blocks path traversal attacks', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    for (const badId of ['../../etc/passwd', '../sessions', 'not-a-bundle', '']) {
+      const res = await rpc(ws, `sec-${badId}`, 'context.bundle.delete', { id: badId });
+      assert.ok(res.error, `expected error for malicious id: ${badId}`);
+    }
+  } finally {
+    ws.close();
+  }
+});
+
+test('WS RPC: live ChatGPT conversation read extracts real messages & assets', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const list = await rpc(ws, 'cg-live-1', 'chatgpt.list', {}, 15000);
+    assert.equal(list.error, undefined);
+    const convs = list.result?.conversations || [];
+    if (convs.length === 0) return; // skip if host not logged into ChatGPT
+    const sample = convs[0];
+    const read = await rpc(ws, 'cg-live-2', 'chatgpt.read', { conversationId: sample.id }, 15000);
+    assert.equal(read.error, undefined);
+    assert.equal(read.result.id, sample.id);
+    assert.ok(Array.isArray(read.result.messages));
+    assert.ok(Array.isArray(read.result.assets));
+  } finally {
+    ws.close();
+  }
+});
