@@ -6,6 +6,7 @@ import '../widgets/codex_spinner.dart';
 import '../widgets/connection_sheet.dart';
 import '../widgets/meta_sheets.dart';
 import 'chat_screen.dart';
+import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   final CodexClient client;
@@ -1556,11 +1557,25 @@ class _HomeScreenState extends State<HomeScreen> {
                 '模式: ${c.mode.label}${c.rttMs != null ? " · ${c.rttMs}ms" : ""}',
                 style: const TextStyle(color: Color(0xFF8E8E93), fontSize: 12),
               ),
-              trailing: const Icon(Icons.tune_rounded,
-                  color: Color(0xFF8E8E93), size: 18),
+              trailing: IconButton(
+                icon: const Icon(Icons.settings_outlined,
+                    color: Color(0xFFA1A1AA), size: 20),
+                onPressed: () {
+                  Navigator.pop(context);
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => SettingsScreen(client: c),
+                    ),
+                  );
+                },
+              ),
               onTap: () {
                 Navigator.pop(context);
-                _openConnectionSheet();
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => SettingsScreen(client: c),
+                  ),
+                );
               },
             ),
           ],

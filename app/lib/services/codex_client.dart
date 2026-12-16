@@ -370,6 +370,76 @@ class CodexClient extends ChangeNotifier {
     }
   }
 
+  Map<String, dynamic> buildMetaPayload() => {
+        'threads': threadMeta.map((k, v) => MapEntry(k, v.toJson())),
+        'projects': projectMeta.map((k, v) => MapEntry(k, v.toJson())),
+        'hosts': hostMeta.map((k, v) => MapEntry(k, v.toJson())),
+      };
+
+  bool backupToCloud() {
+    if (!_relayLink.connected) return false;
+    _sendRaw(_relayLink, {
+      'type': 'meta.replace',
+      'meta': buildMetaPayload(),
+    });
+    return true;
+  }
+
+  bool restoreFromCloud() {
+    if (!_relayLink.connected) return false;
+    _sendRaw(_relayLink, {'type': 'meta.get'});
+    return true;
+  }
+
+  String exportConfigJson() {
+    final payload = {
+      'version': 1,
+      'exportedAt': DateTime.now().toIso8601String(),
+      'settings': {
+        'directUrls': directUrls,
+        'relayUrl': relayUrl,
+        'mode': mode.name,
+        'exactTime': exactTime,
+      },
+      'meta': buildMetaPayload(),
+    };
+    return const JsonEncoder.withIndent('  ').convert(payload);
+  }
+
+  Future<void> importConfigJson(String raw) async {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) throw Exception('配置格式无效');
+    final data = Map<String, dynamic>.from(decoded);
+    final settings = data['settings'];
+    if (settings is Map) {
+      final dUrls = settings['directUrls'];
+      if (dUrls is List && dUrls.isNotEmpty) {
+        directUrls = dUrls.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+      }
+      if (settings['relayUrl'] is String && (settings['relayUrl'] as String).trim().isNotEmpty) {
+        relayUrl = (settings['relayUrl'] as String).trim();
+      }
+      if (settings['mode'] is String) {
+        mode = ConnectionMode.fromString(settings['mode'] as String);
+      }
+      if (settings['exactTime'] is bool) {
+        exactTime = settings['exactTime'] as bool;
+      }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_kDirectUrls, directUrls);
+      await prefs.setString(_kRelayUrl, relayUrl);
+      await prefs.setString(_kMode, mode.name);
+      await prefs.setBool(_kExactTime, exactTime);
+    }
+    final meta = data['meta'];
+    if (meta is Map) {
+      _applyMetaSnapshot(Map<String, dynamic>.from(meta));
+      await _persistMeta();
+      backupToCloud();
+    }
+    notifyListeners();
+  }
+
   Future<void> _persistMeta() async {
     try {
       final prefs = await SharedPreferences.getInstance();

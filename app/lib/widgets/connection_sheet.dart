@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/codex_models.dart';
+import '../screens/settings_screen.dart';
 import '../services/codex_client.dart';
 
 class ConnectionSheet extends StatefulWidget {
@@ -133,9 +134,22 @@ class _ConnectionSheetState extends State<ConnectionSheet> {
                       style: TextButton.styleFrom(
                         foregroundColor: const Color(0xFFA5B4FC),
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 6),
+                            horizontal: 10, vertical: 6),
                       ),
                       child: const Text('重连'),
+                    ),
+                    IconButton(
+                      tooltip: '完整设置',
+                      icon: const Icon(Icons.settings_outlined,
+                          color: Color(0xFFA1A1AA), size: 20),
+                      onPressed: () {
+                        Navigator.pop(context);
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => SettingsScreen(client: c),
+                          ),
+                        );
+                      },
                     ),
                   ],
                 ),
@@ -338,6 +352,52 @@ class _ConnectionSheetState extends State<ConnectionSheet> {
                     c.setDemoMode(v);
                   },
                 ),
+                const SizedBox(height: 8),
+                const Text(
+                  '配置与元数据备份',
+                  style: TextStyle(
+                    color: Color(0xFF8E8E93),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    _backupBtn(
+                      icon: Icons.cloud_upload_outlined,
+                      label: '备份到云端',
+                      onTap: () {
+                        final ok = c.backupToCloud();
+                        _toast(context, ok ? '已一键备份到云端中转服务' : '中转未连接，无法备份');
+                      },
+                    ),
+                    _backupBtn(
+                      icon: Icons.cloud_download_outlined,
+                      label: '从云端恢复',
+                      onTap: () {
+                        final ok = c.restoreFromCloud();
+                        _toast(context, ok ? '已从云端同步最新配置与标记' : '中转未连接，无法恢复');
+                      },
+                    ),
+                    _backupBtn(
+                      icon: Icons.ios_share_rounded,
+                      label: '导出配置',
+                      onTap: () {
+                        final jsonStr = c.exportConfigJson();
+                        Clipboard.setData(ClipboardData(text: jsonStr));
+                        _toast(context, '配置 JSON 已复制到剪贴板（不含令牌）');
+                      },
+                    ),
+                    _backupBtn(
+                      icon: Icons.download_rounded,
+                      label: '导入配置',
+                      onTap: () => _showImportDialog(context, c),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -383,6 +443,98 @@ class _ConnectionSheetState extends State<ConnectionSheet> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  void _toast(BuildContext context, String msg) {
+    HapticFeedback.lightImpact();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        duration: const Duration(seconds: 2),
+        backgroundColor: const Color(0xFF262628),
+      ),
+    );
+  }
+
+  Widget _backupBtn({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          color: const Color(0xFF1C1C20),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFF2D2D33), width: 0.8),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 15, color: const Color(0xFFA5B4FC)),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: const TextStyle(color: Color(0xFFE4E4E7), fontSize: 12.5),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showImportDialog(BuildContext context, CodexClient c) {
+    final ctrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF18181B),
+        title: const Text('导入配置 JSON',
+            style: TextStyle(color: Colors.white, fontSize: 16)),
+        content: TextField(
+          controller: ctrl,
+          maxLines: 6,
+          style: const TextStyle(
+              color: Colors.white, fontSize: 12, fontFamily: 'monospace'),
+          decoration: InputDecoration(
+            hintText: '粘贴导出的 JSON 配置…',
+            hintStyle: const TextStyle(color: Color(0xFF71717A)),
+            filled: true,
+            fillColor: const Color(0xFF111114),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: BorderSide.none,
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消', style: TextStyle(color: Color(0xFFA1A1AA))),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.white,
+              foregroundColor: Colors.black,
+            ),
+            onPressed: () async {
+              try {
+                await c.importConfigJson(ctrl.text.trim());
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (context.mounted) _toast(context, '配置与元数据已导入并同步');
+              } catch (e) {
+                if (context.mounted) {
+                  _toast(context, '导入失败: ${e.toString().replaceFirst("Exception: ", "")}');
+                }
+              }
+            },
+            child: const Text('导入'),
+          ),
+        ],
       ),
     );
   }

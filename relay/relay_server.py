@@ -416,6 +416,18 @@ async def handle_client(ws: WebSocketConn) -> None:
                     {"type": "meta.patch", "scope": scope, "key": key, "value": updated}
                 )
                 continue
+            if mtype == "meta.replace":
+                incoming = msg.get("meta")
+                if isinstance(incoming, dict):
+                    for k in ("threads", "projects", "hosts"):
+                        if isinstance(incoming.get(k), dict):
+                            relay.meta[k] = incoming[k]
+                    relay._save_meta()
+                    await relay.broadcast_clients({"type": "meta.snapshot", "meta": relay.meta})
+                continue
+            if mtype == "meta.get":
+                await ws.send_json({"type": "meta.snapshot", "meta": relay.meta})
+                continue
             if mtype == "request" and isinstance(msg.get("id"), str):
                 orig_id = msg["id"]
                 method = msg.get("method", "")
