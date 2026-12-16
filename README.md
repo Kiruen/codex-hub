@@ -1,22 +1,33 @@
-# Codex Hub（Codex 聚合）
+# Codex Hub
 
-面向多台 Codex 主机与多观察端的 **Codex 聚合工作台**：支持 **Tailscale 直连持久连接池 + HTTPS 中转无缝降级**，可随时扩缩主机节点与观察端（手机 / 桌面 / 平板），并内置独立于 Codex 的元数据服务（备注、别名、标签索引、置顶、未读状态、本地隐藏）。
+**English** | [简体中文](README.zh-CN.md)
 
-## 核心特性
-- **多主机持久连接池**：同时保持多台 Codex 主机（如 `Host-A`、`Host-B`）的 Tailscale 直连长连接与 HTTPS 中转兜底通道，切换主机 0ms 秒切且不断线。
-- **弹性观察组（Multi-Observer Group）**：任意数量的观察端可随时加入/退出同一组主机，并发订阅同一条会话互不干扰，备注/标签/置顶/未读状态通过中转服务在观察组内实时广播同步。
-- **1:1 复刻 + 超越原版的移动体验**：
-  - 同名项目按 `hostId::projectId` 分项展示，每条对话与项目均带专属机器色标角标
-  - 未读蓝点与智能首启基线、顶部运行中实时横幅、对话内一键跨机速切会话
-  - 多媒体收发（相册多图、拍照、任意文件）与图片全屏缩放预览
-  - 引述/注释折叠胶囊、交互式「问题」选择卡片、网页/本地文档内嵌阅读器/`thread://` 会话跳转
-  - 打开对话 `reverse: true` 0ms 精准落底
-- **Windows 发送端托盘与自愈**：每台主机自带本地暗黑管理面板（`http://127.0.0.1:17880/`）、系统托盘图标、开机自启动开关与 15 秒断线自动拉起自愈守护。
+A multi-host **Codex aggregation hub** with a persistent **Tailscale Direct connection pool**, **HTTPS Relay fallback**, **elastic multi-observer groups**, and an **independent metadata sync service** (aliases, notes, tags, pins, unread tracking, and local mute—completely decoupled from Codex Desktop).
 
-## 目录结构
-- `bridge/`：Node.js 24 双通道 Codex Bridge（本地直连 WS + 中转隧道 + SQLite/RPC/媒体/文件读取）
-- `relay/`：零依赖 Python 3.12 asyncio 多主机/多观察端中转与独立元数据存储服务
-- `app/`：Flutter Android 客户端（Codex Hub）
-- `tray/`：Windows 系统托盘管理与自愈守护脚本
-- `scripts/`：一键部署、APK 构建与全链路/多观察端并发压测脚本
-- `docs/OPS_AND_ROLLBACK.md`：防火墙、计划任务、systemd 与 Nginx 运维留痕及一键回滚手册
+## Highlights
+
+- **Persistent Multi-Host Pool**: Maintain simultaneous Tailscale direct WebSockets to multiple Codex hosts (`Host-A`, `Host-B`, …) with an HTTPS relay fallback. Switching hosts is a 0ms context switch—never disconnects active machines.
+- **Elastic Observer Groups**: Any number of mobile/desktop observers can join or leave the same host group at any time, concurrently subscribe to the same live thread, and receive real-time metadata broadcasts.
+- **Same-Name Project Disambiguation**: Projects are keyed by `hostId::projectId`, displaying signature per-host color badges (`[Host-A]`, `[Host-B]`) in both the drawer and grouped views.
+- **Independent Metadata & Cloud Backup**: Long-press any thread or project to pin, mark unread/read, set a custom alias, attach notes, add `#tags`, or hide locally. Synced via the relay's `meta.json` with one-tap cloud backup/restore and JSON import/export.
+- **Rich Mobile Chat Experience**:
+  - `reverse: true` timeline that opens directly at the latest message in 0ms
+  - Multi-modal composer (`+` for gallery multi-image, camera, and arbitrary files) + pinch-to-zoom image lightbox
+  - Collapsible quote/annotation pills (`💬 N notes`), interactive **Question** choice cards, and clickable web / local-file / `thread://` links
+  - Relative time (`5m`) ↔ exact timestamp (`YYYY-MM-DD HH:mm:ss`) toggle + built-in **Demo Mode** for clean screenshots
+- **Windows Host Tray & Self-Healing**: Built-in dark web admin panel (`http://127.0.0.1:17880/`), system tray icon, startup toggle, and 15-second watchdog auto-recovery.
+
+## Architecture
+
+- `bridge/` — Node.js 24 dual-transport Codex Bridge (direct WS server + outbound relay tunnel + SQLite/RPC/media/file reader)
+- `relay/` — Zero-dependency Python 3.12 `asyncio` multi-host / multi-observer WebSocket relay & metadata store
+- `app/` — Flutter Android client (`Codex Hub`)
+- `tray/` — Windows system tray manager & self-healing watchdog
+- `scripts/` — Deployment, APK build, E2E, and multi-observer group test scripts
+- `docs/OPS_AND_ROLLBACK.md` — Firewall, Scheduled Task, systemd, and Nginx audit & rollback guide
+
+## Quick Start
+
+1. **Relay Server**: Deploy `relay/relay_server.py` behind HTTPS (Nginx/Caddy) with `ACCESS_TOKEN` and `BRIDGE_TOKEN`.
+2. **Codex Host Bridge**: Copy `bridge/.env.example` to `bridge/.env`, set your token and `RELAY_URL`, then run `npm start` in `bridge/`.
+3. **Android App**: Build with `flutter build apk --release` (passing `--dart-define=CODEX_DIRECT_URLS=...`, `CODEX_RELAY_URL=...`, `CODEX_TOKEN=...`) or configure endpoints directly in the in-app **Settings** page.

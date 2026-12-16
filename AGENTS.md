@@ -2,7 +2,7 @@
 
 ## 仓库与同步规范
 - **项目定位**：Codex Hub（Codex 聚合）——支持任意扩缩主机组与观察组的跨端 Codex 聚合工作台。
-- **GitHub 公仓**：`https://github.com/Kiruen/codex-mobile`（分支 `main`）
+- **GitHub 公仓**：`https://github.com/Kiruen/codex-hub`（分支 `main`）
 - **提交规则**：每次有代码或文档修改，完成后必须立即 `git commit` 并 `git push origin main`。
 - **安全边界**：严禁将 `.secrets.json`、`.local-config.json`、`bridge/.env`、`*.apk`、`*.log` 以及真实公网/内网 IP、真实主机名、SSH Profile ID 提交到公仓。
 
