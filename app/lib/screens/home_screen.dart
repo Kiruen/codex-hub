@@ -1674,60 +1674,66 @@ class _HomeScreenState extends State<HomeScreen> {
                 padding: EdgeInsets.fromLTRB(2, idx == 0 ? 10 : 20, 2, 6),
                 child: Row(
                   children: [
-                    Flexible(
-                      child: Text(
-                        section.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    if (section.hostId != null) ...[
-                      const SizedBox(width: 7),
-                      _microHostBadge(
-                        widget.client.hostShortLabel(section.hostId!),
-                        widget.client.hostColor(section.hostId!),
-                      ),
-                    ],
-                    if (unreadInSection > 0) ...[
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 6, vertical: 1.5),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF312E81),
-                          borderRadius: BorderRadius.circular(99),
-                        ),
-                        child: Text(
-                          '$unreadInSection',
-                          style: const TextStyle(
-                            color: Color(0xFFC7D2FE),
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w600,
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              section.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                    ],
-                    if (activeInSection > 0) ...[
-                      const SizedBox(width: 7),
-                      const CodexArcSpinner(size: 13, strokeWidth: 1.7),
-                    ],
-                    const SizedBox(width: 4),
-                    AnimatedRotation(
-                      turns: collapsed ? -0.25 : 0,
-                      duration: const Duration(milliseconds: 160),
-                      child: const Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        color: Color(0xFFA1A1AA),
-                        size: 18,
+                          if (section.hostId != null) ...[
+                            const SizedBox(width: 7),
+                            _microHostBadge(
+                              widget.client.hostShortLabel(section.hostId!),
+                              widget.client.hostColor(section.hostId!),
+                            ),
+                          ],
+                          if (unreadInSection > 0) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 1.5),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF312E81),
+                                borderRadius: BorderRadius.circular(99),
+                              ),
+                              child: Text(
+                                '$unreadInSection',
+                                style: const TextStyle(
+                                  color: Color(0xFFC7D2FE),
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (activeInSection > 0) ...[
+                            const SizedBox(width: 7),
+                            const CodexArcSpinner(size: 13, strokeWidth: 1.7),
+                          ],
+                          const SizedBox(width: 4),
+                          AnimatedRotation(
+                            turns: collapsed ? -0.25 : 0,
+                            duration: const Duration(milliseconds: 160),
+                            child: const Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              color: Color(0xFFA1A1AA),
+                              size: 18,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    const Spacer(),
-                    if (section.projectRef != null)
+                    if (section.projectRef != null) ...[
+                      const SizedBox(width: 8),
                       GestureDetector(
                         onTap: () =>
                             _openNewThreadForProject(section.projectRef!),
@@ -1742,6 +1748,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               color: Color(0xFFD4D4D8), size: 17),
                         ),
                       ),
+                    ],
                   ],
                 ),
               ),
