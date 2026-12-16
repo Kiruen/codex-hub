@@ -17,6 +17,51 @@ const chatgpt = createChatGptModule(codexHome);
 const antigravity = createAntigravityProvider();
 const threadLastProvider = new Map(); // threadId -> 'codex' | 'antigravity'
 const threadProviderOverlays = new Map(); // threadId -> ChatItem[]
+const threadOverlayMeta = new Map(); // threadId -> { title, preview, cwd, createdAt, updatedAt, provider }
+const overlayStorePath = join(codexHome, 'antigravity-overlays.json');
+
+function loadPersistedOverlays() {
+  try {
+    if (!existsSync(overlayStorePath)) return;
+    const raw = JSON.parse(readFileSync(overlayStorePath, 'utf8'));
+    if (raw?.overlays && typeof raw.overlays === 'object') {
+      for (const [tid, list] of Object.entries(raw.overlays)) {
+        if (Array.isArray(list) && list.length) threadProviderOverlays.set(tid, list);
+      }
+    }
+    if (raw?.meta && typeof raw.meta === 'object') {
+      for (const [tid, m] of Object.entries(raw.meta)) {
+        if (m && typeof m === 'object') {
+          threadOverlayMeta.set(tid, m);
+          if (m.provider) threadLastProvider.set(tid, m.provider);
+        }
+      }
+    }
+  } catch {}
+}
+
+let overlaySaveTimer = null;
+function persistOverlaysSoon() {
+  if (overlaySaveTimer) return;
+  overlaySaveTimer = setTimeout(() => {
+    overlaySaveTimer = null;
+    try {
+      const overlaysObj = {};
+      for (const [tid, list] of threadProviderOverlays) {
+        if (Array.isArray(list) && list.length) {
+          overlaysObj[tid] = list.slice(-120);
+        }
+      }
+      const metaObj = {};
+      for (const [tid, m] of threadOverlayMeta) {
+        metaObj[tid] = m;
+      }
+      mkdirSync(codexHome, { recursive: true });
+      writeFileSync(overlayStorePath, JSON.stringify({ overlays: overlaysObj, meta: metaObj }));
+    } catch {}
+  }, 250);
+}
+loadPersistedOverlays();
 const hostId = process.env.BRIDGE_ID || hostname().toLowerCase().replace(/[^a-z0-9_.-]/g, '-');
 const hostName = process.env.BRIDGE_NAME || hostname();
 const directPort = Number(process.env.DIRECT_PORT || 17880);
@@ -232,7 +277,11 @@ function recentlyStarted(turn) {
 }
 
 function isThreadActive(threadId) {
-  return activeTurns.has(threadId) || recentlyStarted(latestTurn.get(threadId));
+  return (
+    activeTurns.has(threadId) ||
+    recentlyStarted(latestTurn.get(threadId)) ||
+    antigravity.isRunning(threadId)
+  );
 }
 
 function threadTitle(row) {
@@ -248,26 +297,58 @@ function buildCatalog() {
   rows.push(...freshThreads.values());
 
   const all = new Map(
-    rows.map((row) => [
-      row.id,
-      {
-        id: row.id,
-        hostId,
-        title: threadTitle(row),
-        preview: (row.preview ?? '').slice(0, 350),
-        cwd: row.cwd,
-        projectId: resolveProjectId(row),
-        pinned: pinnedThreadIds.has(row.id),
-        status: row.archived
-          ? 'archived'
-          : eligibleActive.has(row.id) || activeTurns.has(row.id)
-            ? 'active'
-            : 'idle',
-        updatedAt: Math.max(Number(row.recency_at) || 0, Number(row.updated_at) || 0),
-        createdAt: row.created_at,
-      },
-    ]),
+    rows.map((row) => {
+      const ovMeta = threadOverlayMeta.get(row.id);
+      const baseTitle = threadTitle(row);
+      const effectiveTitle =
+        ovMeta?.title && (!row.name && (!row.title || baseTitle === '未命名会话'))
+          ? ovMeta.title
+          : baseTitle;
+      const effectivePreview = (ovMeta?.preview || row.preview || '').slice(0, 350);
+      const effectiveUpdated = Math.max(
+        Number(row.recency_at) || 0,
+        Number(row.updated_at) || 0,
+        Number(ovMeta?.updatedAt) || 0,
+      );
+      return [
+        row.id,
+        {
+          id: row.id,
+          hostId,
+          title: effectiveTitle,
+          preview: effectivePreview,
+          cwd: row.cwd || ovMeta?.cwd || '',
+          projectId: resolveProjectId(row),
+          pinned: pinnedThreadIds.has(row.id),
+          status: row.archived
+            ? 'archived'
+            : eligibleActive.has(row.id) || activeTurns.has(row.id) || antigravity.isRunning(row.id)
+              ? 'active'
+              : 'idle',
+          updatedAt: effectiveUpdated,
+          createdAt: row.created_at || ovMeta?.createdAt || effectiveUpdated,
+        },
+      ];
+    }),
   );
+
+  // Include overlay-only Antigravity threads that haven't been flushed to Codex SQLite yet
+  for (const [tid, ovMeta] of threadOverlayMeta) {
+    if (all.has(tid)) continue;
+    const fakeRow = { id: tid, cwd: ovMeta.cwd || '', title: ovMeta.title || '新会话' };
+    all.set(tid, {
+      id: tid,
+      hostId,
+      title: (ovMeta.title || '新会话').slice(0, 300),
+      preview: (ovMeta.preview || '').slice(0, 350),
+      cwd: ovMeta.cwd || '',
+      projectId: resolveProjectId(fakeRow),
+      pinned: pinnedThreadIds.has(tid),
+      status: antigravity.isRunning(tid) ? 'active' : 'idle',
+      updatedAt: Number(ovMeta.updatedAt) || Math.floor(Date.now() / 1000),
+      createdAt: Number(ovMeta.createdAt) || Math.floor(Date.now() / 1000),
+    });
+  }
   return { projects, all };
 }
 
@@ -383,6 +464,9 @@ async function snapshotThread(threadId) {
   }
   for (const item of output.get(threadId)?.values() ?? []) {
     if (!items.has(item.id) || item.status === 'streaming') items.set(item.id, item);
+  }
+  for (const ov of threadProviderOverlays.get(threadId) ?? []) {
+    items.set(ov.id, ov);
   }
   const lastTurn = latestTurn.get(threadId);
   if (lastTurn?.status === 'failed' && lastTurn.error_json) {
@@ -908,13 +992,6 @@ async function handleRequest(method, params, source, clientWs) {
   }
   if (method === 'thread.read' || method === 'thread.subscribe') {
     const value = await snapshotThread(threadId);
-    const overlays = threadProviderOverlays.get(threadId);
-    if (overlays && overlays.length) {
-      value.items = [...(value.items || []), ...overlays];
-    }
-    if (antigravity.isRunning(threadId)) {
-      value.status = 'active';
-    }
     if (method === 'thread.subscribe') {
       addSubscription(threadId, value, source, clientWs);
     }
@@ -980,6 +1057,7 @@ async function handleRequest(method, params, source, clientWs) {
     const baseTitle = (origMeta?.title || '新会话').replace(/^\[分支\]\s*/, '');
     const branchTitle = `[分支] ${baseTitle}`.slice(0, 150);
     const cwd = origMeta?.cwd || projectData[0]?.path || '';
+    const threadMeta = latestThreads.get(threadId);
     const nowSec = Math.floor(Date.now() / 1000);
     freshThreads.set(forkedId, {
       id: forkedId,
@@ -1400,6 +1478,25 @@ async function handleRequest(method, params, source, clientWs) {
     overlays.push(userItem);
     emitThreadEvent(threadId, { kind: 'item', item: userItem });
 
+    const threadMeta = latestThreads.get(threadId);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const prevOvMeta = threadOverlayMeta.get(threadId);
+    const effectiveCwd = threadMeta?.cwd || prevOvMeta?.cwd || params?.cwd || '';
+    const effectiveTitle = prevOvMeta?.title || (cleanUserText || rawUserText).slice(0, 150) || '新会话';
+    threadOverlayMeta.set(threadId, {
+      title: effectiveTitle,
+      preview: (cleanUserText || rawUserText).slice(0, 350),
+      cwd: effectiveCwd,
+      createdAt: prevOvMeta?.createdAt || nowSec,
+      updatedAt: nowSec,
+      provider: 'antigravity',
+    });
+    persistOverlaysSoon();
+    scheduleCatalog();
+
+    let thinkingItem = null;
+    const toolItems = new Map();
+
     const assistantId = `agy-a-${Date.now()}`;
     const assistantItem = {
       id: assistantId,
@@ -1412,33 +1509,97 @@ async function handleRequest(method, params, source, clientWs) {
     emitThreadEvent(threadId, { kind: 'status', status: 'active' });
     emitThreadEvent(threadId, { kind: 'item', item: { ...assistantItem } });
 
-    const threadMeta = latestThreads.get(threadId);
     threadLastProvider.set(threadId, 'antigravity');
 
     antigravity
       .sendTurn({
         threadId,
-        cwd: threadMeta?.cwd || params?.cwd || '',
+        cwd: effectiveCwd,
         model: params?.model ? String(params.model) : undefined,
         effort: params?.reasoningEffort ? String(params.reasoningEffort) : undefined,
         text: String(params?.text || ''),
         handoffContext,
+        onThinkingDelta: (_delta, fullThinking) => {
+          if (!thinkingItem) {
+            thinkingItem = {
+              id: `agy-think-${Date.now()}`,
+              kind: 'reasoning',
+              title: '思考过程',
+              text: fullThinking,
+              status: 'inProgress',
+            };
+            const aIdx = overlays.indexOf(assistantItem);
+            if (aIdx >= 0) overlays.splice(aIdx, 0, thinkingItem);
+            else overlays.push(thinkingItem);
+          } else {
+            thinkingItem.text = fullThinking;
+          }
+          emitThreadEvent(threadId, { kind: 'item', item: { ...thinkingItem } });
+        },
+        onToolStep: ({ stepId, title, detail, status }) => {
+          let tItem = toolItems.get(stepId);
+          if (!tItem) {
+            tItem = {
+              id: `agy-tool-${stepId}`,
+              kind: 'tool',
+              title: title || '工具调用',
+              text: detail || '',
+              status: status || 'inProgress',
+            };
+            toolItems.set(stepId, tItem);
+            const aIdx = overlays.indexOf(assistantItem);
+            if (aIdx >= 0) overlays.splice(aIdx, 0, tItem);
+            else overlays.push(tItem);
+          } else {
+            if (title) tItem.title = title;
+            if (detail) tItem.text = detail;
+            tItem.status = status || tItem.status;
+          }
+          emitThreadEvent(threadId, { kind: 'item', item: { ...tItem } });
+        },
         onDelta: (_delta, full) => {
+          if (thinkingItem && thinkingItem.status === 'inProgress') {
+            thinkingItem.status = 'completed';
+            emitThreadEvent(threadId, { kind: 'item', item: { ...thinkingItem } });
+          }
           assistantItem.text = full;
           emitThreadEvent(threadId, { kind: 'item', item: { ...assistantItem } });
         },
         onComplete: (full) => {
+          if (thinkingItem && thinkingItem.status === 'inProgress') {
+            thinkingItem.status = 'completed';
+            emitThreadEvent(threadId, { kind: 'item', item: { ...thinkingItem } });
+          }
+          for (const tItem of toolItems.values()) {
+            if (tItem.status === 'inProgress') {
+              tItem.status = 'completed';
+              emitThreadEvent(threadId, { kind: 'item', item: { ...tItem } });
+            }
+          }
           assistantItem.text = full || assistantItem.text;
           assistantItem.status = 'completed';
+          const meta = threadOverlayMeta.get(threadId);
+          if (meta) {
+            meta.updatedAt = Math.floor(Date.now() / 1000);
+            if (assistantItem.text) meta.preview = assistantItem.text.slice(0, 350);
+          }
+          persistOverlaysSoon();
+          scheduleCatalog();
           emitThreadEvent(threadId, { kind: 'item', item: { ...assistantItem } });
           emitThreadEvent(threadId, { kind: 'status', status: 'idle' });
         },
       })
       .catch((err) => {
+        if (thinkingItem && thinkingItem.status === 'inProgress') {
+          thinkingItem.status = 'completed';
+          emitThreadEvent(threadId, { kind: 'item', item: { ...thinkingItem } });
+        }
         assistantItem.text = assistantItem.text
           ? `${assistantItem.text}\n\n⚠️ Antigravity 中断：${err.message}`
           : `⚠️ Antigravity 调用失败：${err.message}`;
         assistantItem.status = 'failed';
+        persistOverlaysSoon();
+        scheduleCatalog();
         emitThreadEvent(threadId, { kind: 'item', item: { ...assistantItem } });
         emitThreadEvent(threadId, { kind: 'status', status: 'idle' });
       });
@@ -1798,13 +1959,13 @@ function connectRelay() {
 
 function pruneExpiredBundles(maxAgeDays = 7) {
   try {
-    const baseDir = path.join(os.homedir(), '.codex', 'context-bundles');
+    const baseDir = join(codexHome, 'context-bundles');
     if (!existsSync(baseDir)) return 0;
     const cutoff = Date.now() - maxAgeDays * 24 * 3600 * 1000;
     let removed = 0;
     for (const entry of readdirSync(baseDir, { withFileTypes: true })) {
       if (!entry.isDirectory() || !/^bundle-[a-zA-Z0-9_-]+$/.test(entry.name)) continue;
-      const full = path.join(baseDir, entry.name);
+      const full = join(baseDir, entry.name);
       try {
         const st = statSync(full);
         if (st.mtimeMs < cutoff) {

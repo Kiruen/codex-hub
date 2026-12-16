@@ -166,6 +166,24 @@ export function createChatGptModule(codexHome) {
     const token = readToken();
     if (!token || !fileId) return null;
     try {
+      const safeId = String(fileId).replace(/[^a-zA-Z0-9_-]/g, '_');
+      const cacheDir = join(codexHome, 'context-bundles', '_asset-cache');
+      const cacheMetaPath = join(cacheDir, `${safeId}.json`);
+      const cacheBinPath = join(cacheDir, `${safeId}.bin`);
+      if (existsSync(cacheMetaPath) && existsSync(cacheBinPath)) {
+        try {
+          const cached = JSON.parse(readFileSync(cacheMetaPath, 'utf8'));
+          const rawName = String(cached?.name || fallbackName || `${safeId}.bin`)
+            .replace(/[\\/:*?"<>|]/g, '_')
+            .trim();
+          mkdirSync(destDir, { recursive: true });
+          const outPath = join(destDir, rawName);
+          const buf = readFileSync(cacheBinPath);
+          writeFileSync(outPath, buf);
+          return { path: outPath, name: rawName, size: buf.length, cached: true };
+        } catch {}
+      }
+
       const ac = new AbortController();
       const timer = setTimeout(() => ac.abort(), 12_000);
       const metaResp = await fetch(
@@ -196,6 +214,12 @@ export function createChatGptModule(codexHome) {
       mkdirSync(destDir, { recursive: true });
       const outPath = join(destDir, rawName);
       writeFileSync(outPath, buf);
+      // Persist in local asset cache so repeated @ references are instant (0ms)
+      try {
+        mkdirSync(cacheDir, { recursive: true });
+        writeFileSync(cacheBinPath, buf);
+        writeFileSync(cacheMetaPath, JSON.stringify({ fileId, name: rawName, size: buf.length, ts: Date.now() }));
+      } catch {}
       return { path: outPath, name: rawName, size: buf.length };
     } catch {
       return null;

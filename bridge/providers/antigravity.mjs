@@ -160,6 +160,8 @@ export function createAntigravityProvider() {
     effort,
     text,
     handoffContext,
+    onThinkingDelta,
+    onToolStep,
     onDelta,
     onComplete,
   }) {
@@ -191,6 +193,8 @@ export function createAntigravityProvider() {
       let rawStdout = '';
       let stderrText = '';
       let fullReply = '';
+      let fullThinking = '';
+      let stepSeq = 0;
       let settled = false;
 
       // Safety watchdog: if agy produces zero output for 180s, terminate cleanly
@@ -220,6 +224,49 @@ export function createAntigravityProvider() {
             ev.result?.conversation_id;
           if (cid) {
             threadConvMap.set(threadId, String(cid));
+          }
+          // Stream live thinking & tool execution steps from agy step_update events
+          if (ev.event === 'step_update' && ev.step_update) {
+            const su = ev.step_update;
+            const st = String(su.step_type || '').toLowerCase();
+            if (st && st !== 'agent_response') {
+              const isThinking =
+                st.includes('thought') ||
+                st.includes('think') ||
+                st.includes('reason');
+              if (isThinking) {
+                const td = String(
+                  su.text_delta || su.thought_delta || su.thought || su.text || su.summary || '',
+                );
+                if (td) {
+                  fullThinking += td;
+                  onThinkingDelta?.(td, fullThinking);
+                }
+              } else {
+                const stepId = String(su.step_id || su.id || su.call_id || `agy-step-${++stepSeq}`);
+                const toolName = String(
+                  su.tool_name || su.name || su.command || su.title || st,
+                ).trim();
+                const detailRaw =
+                  su.output ||
+                  su.result ||
+                  su.text_delta ||
+                  su.text ||
+                  (su.command ? `$ ${su.command}` : '') ||
+                  (su.arguments ? (typeof su.arguments === 'string' ? su.arguments : JSON.stringify(su.arguments)) : '') ||
+                  (su.input ? (typeof su.input === 'string' ? su.input : JSON.stringify(su.input)) : '');
+                const status =
+                  su.status === 'COMPLETED' || su.status === 'SUCCESS' || su.done === true
+                    ? 'completed'
+                    : (su.status === 'FAILED' || su.status === 'ERROR' ? 'failed' : 'inProgress');
+                onToolStep?.({
+                  stepId,
+                  title: toolName.slice(0, 80),
+                  detail: String(detailRaw || '').slice(0, 1200),
+                  status,
+                });
+              }
+            }
           }
           const extracted = extractStreamJsonText(ev);
           if (extracted.text) {
