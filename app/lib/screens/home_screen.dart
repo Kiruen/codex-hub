@@ -83,154 +83,55 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _openNewThreadForProject(HostProjectRef ref) {
+  void _openNewThreadForProject(HostProjectRef ref, {String? initialAction}) {
     FocusManager.instance.primaryFocus?.unfocus();
     HapticFeedback.lightImpact();
-    final ctrl = TextEditingController();
-    final hostLabel = widget.client.hostShortLabel(ref.hostId);
-    final hostColor = widget.client.hostColor(ref.hostId);
-    final projName =
-        widget.client.getProjectMeta(ref.hostId, ref.project.id).alias ??
-            ref.project.name;
-    bool sending = false;
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xFF141417),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
-      builder: (_) => StatefulBuilder(
-        builder: (ctx, setModalState) {
-          final bottomInset = MediaQuery.of(ctx).viewInsets.bottom;
-          return Padding(
-            padding: EdgeInsets.fromLTRB(18, 12, 18, 18 + bottomInset),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF3A3A3C),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    const Icon(Icons.add_comment_outlined,
-                        color: Colors.white, size: 19),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '在 $projName 新建对话',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    _microHostBadge(hostLabel, hostColor),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: ctrl,
-                  autofocus: true,
-                  minLines: 2,
-                  maxLines: 5,
-                  style: const TextStyle(color: Colors.white, fontSize: 15),
-                  decoration: InputDecoration(
-                    hintText: '输入首条指令…',
-                    hintStyle: const TextStyle(color: Color(0xFF71717A)),
-                    filled: true,
-                    fillColor: const Color(0xFF1C1C20),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: Colors.black,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                    ),
-                    onPressed: sending
-                        ? null
-                        : () async {
-                            final text = ctrl.text.trim();
-                            if (text.isEmpty) return;
-                            setModalState(() => sending = true);
-                            try {
-                              final res = await widget.client.startThread(
-                                ref.hostId,
-                                ref.project.path,
-                                text,
-                              );
-                              if (!ctx.mounted) return;
-                              Navigator.pop(ctx);
-                              final newId = res['threadId']?.toString();
-                              if (newId != null && newId.isNotEmpty) {
-                                _openThread(CodexThread(
-                                  id: newId,
-                                  hostId: ref.hostId,
-                                  title: text.length > 60
-                                      ? text.substring(0, 60)
-                                      : text,
-                                  preview: text,
-                                  cwd: ref.project.path,
-                                  projectId: ref.project.id,
-                                  pinned: false,
-                                  status: 'active',
-                                  updatedAt:
-                                      DateTime.now().millisecondsSinceEpoch ~/
-                                          1000,
-                                  createdAt:
-                                      DateTime.now().millisecondsSinceEpoch ~/
-                                          1000,
-                                ));
-                              }
-                            } catch (e) {
-                              if (ctx.mounted) {
-                                setModalState(() => sending = false);
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                        '创建失败: ${e.toString().replaceFirst("Exception: ", "")}'),
-                                    backgroundColor: const Color(0xFF2A1417),
-                                  ),
-                                );
-                              }
-                            }
-                          },
-                    child: Text(
-                      sending ? '正在创建…' : '创建并进入对话',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final draft = CodexThread(
+      id: '',
+      hostId: ref.hostId,
+      title: '新对话',
+      preview: '',
+      cwd: ref.project.path,
+      projectId: ref.project.id,
+      pinned: false,
+      status: 'idle',
+      updatedAt: now,
+      createdAt: now,
+    );
+    if (MediaQuery.of(context).size.width >= 860) {
+      setState(() => _desktopSelectedThread = draft);
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ChatScreen(
+          client: widget.client,
+          thread: draft,
+          initialAction: initialAction ?? 'focus',
+        ),
       ),
     );
+  }
+
+  void _openDraftChat({String? initialAction}) {
+    final refs = widget.client.allHostProjects;
+    HostProjectRef? target = refs
+        .where((r) =>
+            r.hostId == _newThreadHostId &&
+            r.project.path == _newThreadProjectPath)
+        .firstOrNull;
+    target ??= refs.isNotEmpty ? refs.first : null;
+    if (target == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('请先等待主机连接完成'),
+          backgroundColor: Color(0xFF262628),
+        ),
+      );
+      return;
+    }
+    _openNewThreadForProject(target, initialAction: initialAction);
   }
 
   void _openProjectActions(HostProjectRef ref) {
@@ -1444,18 +1345,12 @@ class _HomeScreenState extends State<HomeScreen> {
                       ],
                       if (c.exactTime && relTime.isNotEmpty) ...[
                         const SizedBox(width: 8),
-                        GestureDetector(
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            c.setExactTime(false);
-                          },
-                          child: Text(
-                            relTime,
-                            style: const TextStyle(
-                              color: Color(0xFF636366),
-                              fontSize: 10.5,
-                              fontFeatures: [FontFeature.tabularFigures()],
-                            ),
+                        Text(
+                          relTime,
+                          style: const TextStyle(
+                            color: Color(0xFF636366),
+                            fontSize: 10.5,
+                            fontFeatures: [FontFeature.tabularFigures()],
                           ),
                         ),
                       ],
@@ -1482,18 +1377,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 padding: const EdgeInsets.only(top: 2),
                 child: thread.isActive
                     ? const CodexArcSpinner(size: 18, strokeWidth: 2.0)
-                    : GestureDetector(
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          c.setExactTime(true);
-                        },
-                        child: Text(
-                          relTime,
-                          style: const TextStyle(
-                            color: Color(0xFF636366),
-                            fontSize: 11.5,
-                            fontFeatures: [FontFeature.tabularFigures()],
-                          ),
+                    : Text(
+                        relTime,
+                        style: const TextStyle(
+                          color: Color(0xFF636366),
+                          fontSize: 11.5,
+                          fontFeatures: [FontFeature.tabularFigures()],
                         ),
                       ),
               ),
@@ -1505,7 +1394,6 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildFloatingAskBar() {
-    final hasText = _quickAskCtrl.text.trim().isNotEmpty;
     final refs = widget.client.allHostProjects;
     final selectedRef = refs
         .where((r) =>
@@ -1514,94 +1402,166 @@ class _HomeScreenState extends State<HomeScreen> {
         .firstOrNull;
 
     final hint = selectedRef != null
-        ? '在 ${selectedRef.project.name} (${widget.client.hostShortLabel(selectedRef.hostId)}) 问问 Codex'
+        ? '在 ${selectedRef.project.name} 问问 Codex'
         : '问问 Codex';
 
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xEB1C1C1E),
-        borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: const Color(0xFF323236), width: 0.9),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x99000000),
-            blurRadius: 20,
-            offset: Offset(0, 6),
-          ),
-        ],
-      ),
-      padding: const EdgeInsets.fromLTRB(6, 4, 8, 4),
-      child: Row(
-        children: [
-          GestureDetector(
-            onTap: _pickProjectForNewThread,
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (selectedRef != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 10, bottom: 6),
             child: Container(
-              width: 38,
-              height: 38,
-              decoration: const BoxDecoration(shape: BoxShape.circle),
-              child: const Icon(Icons.add_rounded,
-                  color: Colors.white, size: 24),
-            ),
-          ),
-          Expanded(
-            child: TextField(
-              controller: _quickAskCtrl,
-              style: const TextStyle(color: Colors.white, fontSize: 15.5),
-              textInputAction: TextInputAction.send,
-              onSubmitted: (_) => _startNewThread(),
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                hintText: hint,
-                hintStyle: const TextStyle(
-                  color: Color(0xFFA1A1AA),
-                  fontSize: 15.5,
-                ),
-                border: InputBorder.none,
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+              padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
+              decoration: BoxDecoration(
+                color: const Color(0xEB222226),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFF3A3A40), width: 0.7),
               ),
-            ),
-          ),
-          if (hasText)
-            GestureDetector(
-              onTap: _creatingThread ? null : _startNewThread,
-              child: Container(
-                width: 36,
-                height: 36,
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  shape: BoxShape.circle,
-                ),
-                child: _creatingThread
-                    ? const Padding(
-                        padding: EdgeInsets.all(9),
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.black,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GestureDetector(
+                    onTap: _pickProjectForNewThread,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.folder_outlined,
+                            color: Color(0xFFA1A1AA), size: 13),
+                        const SizedBox(width: 5),
+                        Text(
+                          '${selectedRef.project.name} · ${widget.client.hostShortLabel(selectedRef.hostId)}',
+                          style: const TextStyle(
+                            color: Color(0xFFE4E4E7),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
-                      )
-                    : const Icon(Icons.arrow_upward_rounded,
-                        color: Colors.black, size: 20),
-              ),
-            )
-          else
-            GestureDetector(
-              onTap: _openConnectionSheet,
-              child: Container(
-                width: 38,
-                height: 38,
-                alignment: Alignment.center,
-                child: Icon(
-                  widget.client.transport == ActiveTransport.direct
-                      ? Icons.bolt_rounded
-                      : Icons.cloud_outlined,
-                  color: _transportDotColor(),
-                  size: 21,
-                ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  GestureDetector(
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _newThreadHostId = null;
+                        _newThreadProjectPath = null;
+                      });
+                    },
+                    child: const Padding(
+                      padding: EdgeInsets.all(2),
+                      child: Icon(Icons.close_rounded,
+                          color: Color(0xFF8E8E93), size: 14),
+                    ),
+                  ),
+                ],
               ),
             ),
-        ],
-      ),
+          ),
+        Container(
+          decoration: BoxDecoration(
+            color: const Color(0xEB1C1C1E),
+            borderRadius: BorderRadius.circular(28),
+            border: Border.all(color: const Color(0xFF323236), width: 0.9),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x99000000),
+                blurRadius: 20,
+                offset: Offset(0, 6),
+              ),
+            ],
+          ),
+          padding: const EdgeInsets.fromLTRB(6, 4, 8, 4),
+          child: Row(
+            children: [
+              GestureDetector(
+                onTap: () => _openDraftChat(initialAction: 'attach'),
+                child: const SizedBox(
+                  width: 34,
+                  height: 38,
+                  child: Icon(Icons.add_rounded, color: Colors.white, size: 22),
+                ),
+              ),
+              GestureDetector(
+                onTap: () => _openDraftChat(initialAction: 'mention'),
+                child: const SizedBox(
+                  width: 32,
+                  height: 38,
+                  child: Icon(Icons.alternate_email_rounded,
+                      color: Color(0xFFD4D4D8), size: 19),
+                ),
+              ),
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _openDraftChat(initialAction: 'focus'),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 6, vertical: 10),
+                    child: Text(
+                      hint,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFFA1A1AA),
+                        fontSize: 15,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              GestureDetector(
+                onTap: _pickProjectForNewThread,
+                child: SizedBox(
+                  width: 32,
+                  height: 38,
+                  child: Icon(
+                    Icons.folder_outlined,
+                    color: selectedRef != null
+                        ? const Color(0xFF60A5FA)
+                        : const Color(0xFFA1A1AA),
+                    size: 18,
+                  ),
+                ),
+              ),
+              GestureDetector(
+                onTap: () => _openDraftChat(initialAction: 'model'),
+                child: const SizedBox(
+                  width: 32,
+                  height: 38,
+                  child: Icon(Icons.tune_rounded,
+                      color: Color(0xFFA1A1AA), size: 18),
+                ),
+              ),
+              GestureDetector(
+                onTap: () => _openDraftChat(initialAction: 'voice'),
+                child: const SizedBox(
+                  width: 32,
+                  height: 38,
+                  child: Icon(Icons.mic_none_rounded,
+                      color: Color(0xFFA1A1AA), size: 19),
+                ),
+              ),
+              GestureDetector(
+                onTap: _openConnectionSheet,
+                child: SizedBox(
+                  width: 32,
+                  height: 38,
+                  child: Icon(
+                    widget.client.transport == ActiveTransport.direct
+                        ? Icons.bolt_rounded
+                        : Icons.cloud_outlined,
+                    color: _transportDotColor(),
+                    size: 19,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 

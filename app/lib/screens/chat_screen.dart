@@ -19,12 +19,14 @@ class ChatScreen extends StatefulWidget {
   final CodexClient client;
   final CodexThread thread;
   final bool embedded;
+  final String? initialAction;
 
   const ChatScreen({
     super.key,
     required this.client,
     required this.thread,
     this.embedded = false,
+    this.initialAction,
   });
 
   @override
@@ -59,21 +61,53 @@ class _ChatScreenState extends State<ChatScreen> {
   String? _selectedModel; // null = host default
   String? _selectedEffort; // null = host default
 
+  late String _threadId;
+  bool get _isDraft => _threadId.isEmpty;
+
   @override
   void initState() {
     super.initState();
+    _threadId = widget.thread.id;
     _title = widget.thread.title;
     _status = widget.thread.status;
     widget.client.addThreadEventListener(_onThreadEvent);
     _scrollCtrl.addListener(_onScroll);
-    _loadInitial();
+    if (_isDraft) {
+      _loading = false;
+      final action = widget.initialAction;
+      if (action != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          switch (action) {
+            case 'attach':
+              _openAttachmentMenu();
+              break;
+            case 'mention':
+              _openMentionPicker();
+              break;
+            case 'model':
+              _openModelEffortSheet();
+              break;
+            case 'voice':
+              _startVoiceInput();
+              break;
+            case 'focus':
+              _focusNode.requestFocus();
+              break;
+          }
+        });
+      }
+    } else {
+      _loadInitial();
+    }
   }
 
   @override
   void dispose() {
     widget.client.removeThreadEventListener(_onThreadEvent);
-    unawaited(widget.client
-        .unsubscribeThread(widget.thread.hostId, widget.thread.id));
+    if (_threadId.isNotEmpty) {
+      unawaited(widget.client.unsubscribeThread(widget.thread.hostId, _threadId));
+    }
     _scrollCtrl.dispose();
     _inputCtrl.dispose();
     _focusNode.dispose();
@@ -111,7 +145,7 @@ class _ChatScreenState extends State<ChatScreen> {
     });
     try {
       final snap = await widget.client
-          .subscribeThread(widget.thread.hostId, widget.thread.id);
+          .subscribeThread(widget.thread.hostId, _threadId);
       if (!mounted) return;
       setState(() {
         _title = snap.title;
@@ -137,11 +171,11 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _loadOlder() async {
-    if (_loadingOlder || !_hasMore || _beforeOrdinal == null) return;
+    if (_loadingOlder || !_hasMore || _beforeOrdinal == null || _threadId.isEmpty) return;
     setState(() => _loadingOlder = true);
     try {
       final res = await widget.client
-          .loadOlder(widget.thread.hostId, widget.thread.id, _beforeOrdinal!);
+          .loadOlder(widget.thread.hostId, _threadId, _beforeOrdinal!);
       if (!mounted) return;
       final older = ((res['items'] as List?) ?? const [])
           .whereType<Map>()
@@ -163,7 +197,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _onThreadEvent(
       String hostId, String threadId, Map<String, dynamic> event) {
-    if (threadId != widget.thread.id) return;
+    if (_threadId.isEmpty || threadId != _threadId) return;
     final kind = event['kind'];
 
     if (kind == 'status') {
@@ -506,19 +540,46 @@ class _ChatScreenState extends State<ChatScreen> {
                       })
                   .toList(),
             );
-      await widget.client.sendMessage(
-        widget.thread.hostId,
-        widget.thread.id,
-        finalText,
-        attachments: atts,
-        model: _selectedModel,
-        effort: _selectedEffort,
-      );
-      if (mounted) {
-        setState(() {
-          _sending = false;
-          _status = 'active';
-        });
+      if (_isDraft) {
+        final res = await widget.client.startThread(
+          widget.thread.hostId,
+          widget.thread.cwd,
+          finalText,
+          attachments: atts,
+          model: _selectedModel,
+          reasoningEffort: _selectedEffort,
+        );
+        final newId = (res['threadId'] ?? '').toString();
+        if (newId.isNotEmpty) {
+          _threadId = newId;
+          unawaited(widget.client.subscribeThread(widget.thread.hostId, newId));
+        }
+        if (mounted) {
+          setState(() {
+            _sending = false;
+            _status = 'active';
+            if ((_title.isEmpty || _title == '新对话') && rawText.isNotEmpty) {
+              _title = rawText.length > 36
+                  ? '${rawText.substring(0, 36)}…'
+                  : rawText;
+            }
+          });
+        }
+      } else {
+        await widget.client.sendMessage(
+          widget.thread.hostId,
+          _threadId,
+          finalText,
+          attachments: atts,
+          model: _selectedModel,
+          effort: _selectedEffort,
+        );
+        if (mounted) {
+          setState(() {
+            _sending = false;
+            _status = 'active';
+          });
+        }
       }
     } catch (e) {
       if (!mounted) return;
@@ -534,10 +595,10 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _interrupt() async {
+    if (_threadId.isEmpty) return;
     HapticFeedback.mediumImpact();
     try {
-      await widget.client
-          .interruptThread(widget.thread.hostId, widget.thread.id);
+      await widget.client.interruptThread(widget.thread.hostId, _threadId);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
