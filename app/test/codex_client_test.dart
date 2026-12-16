@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:codex_mobile/models/codex_models.dart';
 import 'package:codex_mobile/models/meta_models.dart';
 import 'package:codex_mobile/services/codex_client.dart';
+import 'package:codex_mobile/widgets/rich_markdown.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -108,6 +109,16 @@ void main() {
       });
       expect(quoted.text, 'Follow up?');
       expect(quoted.annotations, ['Prior reply']);
+    });
+
+    test('preprocessMarkdownForDisplay formats LaTeX math and fixes CJK bold', () {
+      const raw =
+          r'公式叫作**近视远点公式 (Far Point) **。\[\boxed{距离 \approx \frac{10000}{度数}}\]';
+      final out = preprocessMarkdownForDisplay(raw);
+      expect(out.contains('**近视远点公式 (Far Point)**。'), true);
+      expect(out.contains('≈'), true);
+      expect(out.contains('10000 / 度数'), true);
+      expect(out.contains(r'\boxed'), false);
     });
 
     test('ThreadMeta / ProjectMeta / HostMeta JSON round-trips cleanly', () {

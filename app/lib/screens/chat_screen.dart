@@ -14,6 +14,7 @@ import '../widgets/connection_sheet.dart';
 import '../widgets/diff_viewer.dart';
 import '../widgets/mention_picker.dart';
 import '../widgets/meta_sheets.dart';
+import '../widgets/rich_markdown.dart';
 
 class ChatScreen extends StatefulWidget {
   final CodexClient client;
@@ -1569,7 +1570,9 @@ class _ChatScreenState extends State<ChatScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             MarkdownBody(
-              data: item.text.isEmpty ? '…' : item.text,
+              data: item.text.isEmpty
+                  ? '…'
+                  : preprocessMarkdownForDisplay(item.text),
               selectable: true,
               onTapLink: (text, href, title) => _handleMarkdownLink(text, href),
               styleSheet: MarkdownStyleSheet(
