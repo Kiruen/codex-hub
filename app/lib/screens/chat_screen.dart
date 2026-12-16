@@ -569,14 +569,25 @@ class _ChatScreenState extends State<ChatScreen> {
                 widget.thread.cwd,
                 finalText,
                 attachments: atts,
+                provider: _selectedProvider,
                 model: _selectedModel,
                 reasoningEffort: _selectedEffort,
               );
         final newId = (res['threadId'] ?? '').toString();
+        final targetHost = _isChatGptDraft ? _activeHostId : widget.thread.hostId;
         if (newId.isNotEmpty) {
           _threadId = newId;
-          unawaited(widget.client.subscribeThread(
-              _isChatGptDraft ? _activeHostId : widget.thread.hostId, newId));
+          try {
+            final snap = await widget.client.subscribeThread(targetHost, newId);
+            if (mounted && snap.items.isNotEmpty) {
+              setState(() {
+                _items
+                  ..clear()
+                  ..addAll(snap.items);
+                _status = snap.status;
+              });
+            }
+          } catch (_) {}
         }
         if (mounted) {
           setState(() {

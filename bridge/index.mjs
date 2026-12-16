@@ -1069,13 +1069,30 @@ async function handleRequest(method, params, source, clientWs) {
   }
 
   const targetProvider = String(params?.provider || 'codex').trim().toLowerCase();
-  if (method === 'thread.send' && threadId && targetProvider === 'antigravity') {
+  if ((method === 'thread.send' || method === 'thread.start') && targetProvider === 'antigravity') {
+    if (method === 'thread.start' && !threadId) {
+      await app.ensure();
+      const cwd = params.cwd || projectData[0]?.path;
+      if (!cwd) throw new Error('没有可用的项目路径');
+      const response = await app.call('thread/start', { cwd, ephemeral: false });
+      threadId = response.thread.id;
+      const previewText = (params.text || '').trim() || '新会话';
+      freshThreads.set(threadId, {
+        id: threadId,
+        cwd,
+        title: previewText.slice(0, 150),
+        preview: previewText,
+        created_at: Math.floor(Date.now() / 1000),
+        updated_at: Math.floor(Date.now() / 1000),
+      });
+      threadLastProvider.set(threadId, 'antigravity');
+    }
     const prevProvider = threadLastProvider.get(threadId) || 'codex';
     const overlays = threadProviderOverlays.get(threadId) || [];
     threadProviderOverlays.set(threadId, overlays);
 
     let handoffContext = '';
-    if (prevProvider !== 'antigravity') {
+    if (method === 'thread.send' && prevProvider !== 'antigravity') {
       const snap = await snapshotThread(threadId).catch(() => ({ title: '', items: [] }));
       const combinedItems = [...(snap.items || []), ...overlays];
       const threadMeta = latestThreads.get(threadId);

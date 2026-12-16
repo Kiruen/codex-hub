@@ -1377,6 +1377,7 @@ class CodexClient extends ChangeNotifier {
     String cwd,
     String text, {
     List<PendingAttachment> attachments = const [],
+    String? provider,
     String? model,
     String? reasoningEffort,
   }) async {
@@ -1391,6 +1392,7 @@ class CodexClient extends ChangeNotifier {
         'messageId': messageId,
         if (attachments.isNotEmpty)
           'attachments': _encodeAttachments(attachments),
+        if (provider != null && provider.isNotEmpty) 'provider': provider,
         if (model != null && model.isNotEmpty) 'model': model,
         if (reasoningEffort != null && reasoningEffort.isNotEmpty)
           'reasoningEffort': reasoningEffort,

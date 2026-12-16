@@ -54,7 +54,7 @@ export function createAntigravityProvider() {
     const parsed = await new Promise((resolve) => {
       execFile(bin, ['models'], { timeout: 10_000, windowsHide: true }, (err, stdout, stderr) => {
         const out = `${stdout || ''}\n${stderr || ''}`;
-        if (err || /please sign in/i.test(out)) {
+        if (err || /please sign in|authentication required/i.test(out)) {
           resolve({ loggedIn: false, models: FALLBACK_MODELS });
           return;
         }
@@ -112,12 +112,12 @@ export function createAntigravityProvider() {
       ? `${handoffContext}\n\n[Current User Message]:\n${text}`
       : text;
 
-    const args = ['-p', '--output-format', 'stream-json', '--dangerously-skip-permissions'];
+    const args = ['--output-format', 'stream-json', '--dangerously-skip-permissions'];
     if (model) args.push('--model', model);
     if (effort) args.push('--effort', effort);
     const prevConvId = threadConvMap.get(threadId);
     if (prevConvId) args.push('--conversation', prevConvId);
-    args.push(promptText);
+    args.push('-p', promptText);
 
     return new Promise((resolve, reject) => {
       const child = spawn(bin, args, {
@@ -178,7 +178,12 @@ export function createAntigravityProvider() {
       });
 
       child.stderr.on('data', (chunk) => {
-        stderrText += chunk.toString('utf8');
+        const s = chunk.toString('utf8');
+        stderrText += s;
+        if (/authentication required|please sign in/i.test(stderrText) && !child.killed) {
+          cachedLoggedIn = false;
+          child.kill();
+        }
       });
 
       child.on('error', (err) => {
@@ -191,9 +196,9 @@ export function createAntigravityProvider() {
         if (buf.trim()) handleLine(buf);
         if (code !== 0 && !fullReply) {
           const msg = stderrText.trim() || `Antigravity 退出码 ${code}`;
-          if (/sign in/i.test(msg)) {
+          if (/sign in|authentication required/i.test(msg)) {
             cachedLoggedIn = false;
-            reject(new Error('当前主机 Antigravity CLI 尚未登录，请在该主机终端运行 `agy` 完成登录'));
+            reject(new Error('当前主机 Antigravity CLI 尚未登录，请打开主机管理页 http://127.0.0.1:17880/ 点「登录 Antigravity」'));
           } else {
             reject(new Error(msg.slice(0, 260)));
           }
