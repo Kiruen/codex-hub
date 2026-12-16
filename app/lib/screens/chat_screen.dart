@@ -684,20 +684,32 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _interrupt() async {
-    if (_threadId.isEmpty) return;
     HapticFeedback.mediumImpact();
-    try {
-      await widget.client.interruptThread(widget.thread.hostId, _threadId);
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content:
-                Text('停止失败: ${e.toString().replaceFirst("Exception: ", "")}'),
-            backgroundColor: const Color(0xFF262628),
-          ),
-        );
+    if (_threadId.isNotEmpty) {
+      try {
+        await widget.client.interruptThread(widget.thread.hostId, _threadId);
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                  '已强制恢复输入状态 (${e.toString().replaceFirst("Exception: ", "")})'),
+              backgroundColor: const Color(0xFF262628),
+            ),
+          );
+        }
       }
+    }
+    if (mounted) {
+      setState(() {
+        _status = 'idle';
+        _sending = false;
+        for (int i = 0; i < _items.length; i++) {
+          if (_items[i].isStreaming) {
+            _items[i] = _items[i].copyWith(status: 'completed');
+          }
+        }
+      });
     }
   }
 
@@ -1835,13 +1847,85 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  Future<void> _forkFromReply(ChatItem item) async {
+    if (_threadId.isEmpty) return;
+    final idx = _items.indexOf(item);
+    int trailingTurns = 0;
+    if (idx >= 0) {
+      for (var i = idx + 1; i < _items.length; i++) {
+        if (_items[i].kind == 'user') trailingTurns++;
+      }
+    }
+    HapticFeedback.mediumImpact();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('正在创建对话分支…'),
+        backgroundColor: Color(0xFF222228),
+        duration: Duration(seconds: 2),
+      ),
+    );
+    try {
+      final res = await widget.client.forkThread(
+        widget.thread.hostId,
+        _threadId,
+        itemId: item.id,
+        trailingTurns: trailingTurns,
+      );
+      if (!mounted) return;
+      final newId = (res['threadId'] ?? '').toString();
+      if (newId.isEmpty) throw Exception('未返回新分支 ID');
+      final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final branchedThread = CodexThread(
+        id: newId,
+        hostId: widget.thread.hostId,
+        title: (res['title'] ?? '[分支] $_title').toString(),
+        preview: item.text.trim(),
+        cwd: (res['cwd'] ?? widget.thread.cwd).toString(),
+        projectId: res['projectId']?.toString() ?? widget.thread.projectId,
+        pinned: false,
+        status: 'idle',
+        updatedAt: nowSec,
+        createdAt: nowSec,
+      );
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('已创建对话分支，正在进入新分支…'),
+            backgroundColor: Color(0xFF1E293B),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => ChatScreen(
+            client: widget.client,
+            thread: branchedThread,
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                  '创建分支失败: ${e.toString().replaceFirst("Exception: ", "")}'),
+              backgroundColor: const Color(0xFF2A1417),
+            ),
+          );
+      }
+    }
+  }
+
   void _openAssistantMoreMenu(ChatItem item) {
     _unfocus();
     HapticFeedback.selectionClick();
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF141417),
+      backgroundColor: const Color(0xFF1C1C1F),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
@@ -1859,6 +1943,45 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
             const SizedBox(height: 8),
+            ListTile(
+              leading: const Icon(Icons.refresh_rounded,
+                  color: Color(0xFFD4D4D8), size: 20),
+              title: const Text('重试',
+                  style: TextStyle(color: Colors.white, fontSize: 15)),
+              onTap: () {
+                Navigator.pop(ctx);
+                final idx = _items.indexOf(item);
+                String? lastPrompt;
+                for (var i = idx - 1; i >= 0; i--) {
+                  if (_items[i].kind == 'user' &&
+                      _items[i].text.trim().isNotEmpty) {
+                    lastPrompt = _items[i].text.trim();
+                    break;
+                  }
+                }
+                if (lastPrompt != null && !_sending) {
+                  _send(lastPrompt);
+                }
+              },
+            ),
+            if (_threadId.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.call_split_rounded,
+                    color: Color(0xFF93C5FD), size: 20),
+                title: const Text('创建对话分支',
+                    style: TextStyle(color: Colors.white, fontSize: 15)),
+                subtitle: const Text(
+                  '从此条回复派生独立新对话，原对话不受影响',
+                  style: TextStyle(color: Color(0xFF71717A), fontSize: 12),
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded,
+                    color: Color(0xFF71717A), size: 20),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _forkFromReply(item);
+                },
+              ),
+            const Divider(color: Color(0xFF27272A), height: 1),
             ListTile(
               leading: const Icon(Icons.copy_rounded,
                   color: Color(0xFFD4D4D8), size: 20),

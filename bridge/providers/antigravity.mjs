@@ -191,6 +191,20 @@ export function createAntigravityProvider() {
       let rawStdout = '';
       let stderrText = '';
       let fullReply = '';
+      let settled = false;
+
+      // Safety watchdog: if agy produces zero output for 180s, terminate cleanly
+      let idleTimer = null;
+      const resetIdleTimer = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          if (!settled && !child.killed) {
+            stderrText += '\nAntigravity 响应超时（超过 180 秒无新输出），已自动中断';
+            child.kill();
+          }
+        }, 180_000);
+      };
+      resetIdleTimer();
 
       const handleLine = (line) => {
         const trimmed = line.trim();
@@ -230,6 +244,7 @@ export function createAntigravityProvider() {
       };
 
       child.stdout.on('data', (chunk) => {
+        resetIdleTimer();
         buf += chunk.toString('utf8');
         let nl;
         while ((nl = buf.indexOf('\n')) >= 0) {
@@ -240,6 +255,7 @@ export function createAntigravityProvider() {
       });
 
       child.stderr.on('data', (chunk) => {
+        resetIdleTimer();
         const s = chunk.toString('utf8');
         stderrText += s;
         if (/authentication required|please sign in/i.test(stderrText) && !child.killed) {
@@ -249,11 +265,15 @@ export function createAntigravityProvider() {
       });
 
       child.on('error', (err) => {
+        if (idleTimer) clearTimeout(idleTimer);
+        settled = true;
         activeProcs.delete(threadId);
         reject(new Error(`启动 Antigravity 失败: ${err.message}`));
       });
 
       child.on('close', (code) => {
+        if (idleTimer) clearTimeout(idleTimer);
+        settled = true;
         activeProcs.delete(threadId);
         if (buf.trim()) handleLine(buf);
         if (code !== 0 && !fullReply) {
@@ -313,6 +333,11 @@ export function createAntigravityProvider() {
     return res;
   }
 
+  function isRunning(threadId) {
+    const proc = activeProcs.get(threadId);
+    return Boolean(proc && !proc.killed);
+  }
+
   function resetConversation(threadId) {
     threadConvMap.delete(threadId);
   }
@@ -324,6 +349,7 @@ export function createAntigravityProvider() {
     listModels,
     sendTurn,
     interrupt,
+    isRunning,
     resetConversation,
     getUsage,
   };

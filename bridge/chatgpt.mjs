@@ -186,7 +186,10 @@ export function createChatGptModule(codexHome) {
       const rawName = String(meta?.file_name || fallbackName || `${fileId}.bin`)
         .replace(/[\\/:*?"<>|]/g, '_')
         .trim();
-      const fileResp = await fetch(dlUrl);
+      const dlHeaders = dlUrl.includes('chatgpt.com')
+        ? { Authorization: `Bearer ${token}`, 'User-Agent': 'CodexDesktop/1.0' }
+        : { 'User-Agent': 'CodexDesktop/1.0' };
+      const fileResp = await fetch(dlUrl, { headers: dlHeaders });
       if (!fileResp.ok) return null;
       const buf = Buffer.from(await fileResp.arrayBuffer());
       if (buf.length > 25 * 1024 * 1024) return null; // 25MB safety cap

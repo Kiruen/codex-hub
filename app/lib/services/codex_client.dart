@@ -1507,6 +1507,24 @@ class CodexClient extends ChangeNotifier {
     return currentHostId;
   }
 
+  Future<Map<String, dynamic>> forkThread(
+    String hostId,
+    String threadId, {
+    String? itemId,
+    int trailingTurns = 0,
+  }) async {
+    return request(
+      hostId,
+      'thread.fork',
+      {
+        'threadId': threadId,
+        if (itemId != null && itemId.isNotEmpty) 'itemId': itemId,
+        'trailingTurns': trailingTurns,
+      },
+      timeout: const Duration(seconds: 20),
+    );
+  }
+
   Future<Map<String, dynamic>> sendChatGptDirect(
     String hostId,
     String text, {

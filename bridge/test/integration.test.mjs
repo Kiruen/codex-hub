@@ -392,3 +392,42 @@ test('WS RPC: live ChatGPT conversation read extracts real messages & assets', a
     ws.close();
   }
 });
+
+test('WS RPC: live ChatGPT audio/file asset downloads via estuary with auth and lands in context-bundles', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const list = await rpc(ws, 'cg-att-1', 'chatgpt.list', {}, 15000);
+    const convs = list.result?.conversations || [];
+    const target = convs.find((c) => String(c.title || '').includes('敲击')) || convs[0];
+    if (!target) return;
+    const read = await rpc(ws, 'cg-att-2', 'chatgpt.read', { conversationId: target.id }, 15000);
+    const assets = read.result?.assets || [];
+    if (assets.length === 0) return;
+    const bundle = await rpc(ws, 'cg-att-3', 'context.bundle', {
+      title: target.title,
+      chatgptAssets: [assets[0]],
+      maxFileSizeMb: 20,
+    }, 25000);
+    assert.equal(bundle.error, undefined);
+    assert.equal(bundle.result.downloadedAssets.length, 1, 'estuary asset must download with 200 OK');
+    assert.ok(existsSync(bundle.result.downloadedAssets[0].path));
+    await rpc(ws, 'cg-att-4', 'context.bundle.delete', { id: bundle.result.bundleId });
+  } finally {
+    ws.close();
+  }
+});
+
+test('WS RPC: thread.interrupt recovers cleanly to idle even without active turn', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const res = await rpc(ws, 'int-idle-1', 'thread.interrupt', { threadId: 'non-active-thread' });
+    assert.equal(res.error, undefined);
+    assert.equal(res.result.interrupted, true);
+  } finally {
+    ws.close();
+  }
+});

@@ -912,6 +912,9 @@ async function handleRequest(method, params, source, clientWs) {
     if (overlays && overlays.length) {
       value.items = [...(value.items || []), ...overlays];
     }
+    if (antigravity.isRunning(threadId)) {
+      value.status = 'active';
+    }
     if (method === 'thread.subscribe') {
       addSubscription(threadId, value, source, clientWs);
     }
@@ -922,10 +925,77 @@ async function handleRequest(method, params, source, clientWs) {
       emitThreadEvent(threadId, { kind: 'status', status: 'idle' });
       return { threadId, interrupted: true };
     }
-    await app.ensure();
-    const turnId = activeTurns.get(threadId) || latestTurn.get(threadId)?.turn_id;
-    await app.call('turn/interrupt', turnId ? { threadId, turnId } : { threadId });
+    if (threadLastProvider.get(threadId) === 'antigravity') {
+      emitThreadEvent(threadId, { kind: 'status', status: 'idle' });
+      return { threadId, interrupted: true };
+    }
+    try {
+      await app.ensure();
+      const turnId = activeTurns.get(threadId) || latestTurn.get(threadId)?.turn_id;
+      await app.call('turn/interrupt', turnId ? { threadId, turnId } : { threadId });
+    } catch {
+      // Turn may have already completed or exited; ensure client recovers to idle
+    }
+    emitThreadEvent(threadId, { kind: 'status', status: 'idle' });
     return { threadId, interrupted: true };
+  }
+  if (method === 'thread.fork') {
+    const trailingTurns = Math.max(0, Number(params?.trailingTurns || 0));
+    const itemId = String(params?.itemId || '').trim();
+    const origMeta = latestThreads.get(threadId) || freshThreads.get(threadId);
+    await app.ensure();
+
+    let forkedId = '';
+    try {
+      const forkRes = await app.call('thread/fork', { threadId });
+      forkedId = forkRes?.thread?.id || '';
+    } catch (err) {
+      // Fallback: start a clean Codex thread in the same workspace and carry over history via overlay
+      const fallbackCwd = origMeta?.cwd || projectData[0]?.path;
+      if (!fallbackCwd) throw err;
+      const startRes = await app.call('thread/start', { cwd: fallbackCwd, ephemeral: false });
+      forkedId = startRes?.thread?.id || '';
+    }
+    if (!forkedId) throw new Error('创建对话分支失败：未返回新会话 ID');
+
+    // If forking from an earlier message in Codex history, truncate trailing turns on the NEW branch only
+    const origOverlays = threadProviderOverlays.get(threadId);
+    const inOverlayIdx = origOverlays && itemId
+      ? origOverlays.findIndex((x) => x.id === itemId)
+      : -1;
+
+    if (inOverlayIdx >= 0) {
+      // Clone Antigravity overlays up to the forked message (inclusive)
+      const cloned = origOverlays.slice(0, inOverlayIdx + 1).map((x) => ({ ...x }));
+      threadProviderOverlays.set(forkedId, cloned);
+      threadLastProvider.set(forkedId, 'antigravity');
+    } else if (trailingTurns > 0) {
+      try {
+        await app.call('thread/rollback', { threadId: forkedId, numTurns: trailingTurns });
+      } catch {
+        // Best-effort rollback if turn count differs
+      }
+    }
+
+    const baseTitle = (origMeta?.title || '新会话').replace(/^\[分支\]\s*/, '');
+    const branchTitle = `[分支] ${baseTitle}`.slice(0, 150);
+    const cwd = origMeta?.cwd || projectData[0]?.path || '';
+    const nowSec = Math.floor(Date.now() / 1000);
+    freshThreads.set(forkedId, {
+      id: forkedId,
+      cwd,
+      title: branchTitle,
+      preview: origMeta?.preview || branchTitle,
+      created_at: nowSec,
+      updated_at: nowSec,
+    });
+    try { publishCatalog(); } catch {}
+    return {
+      threadId: forkedId,
+      title: branchTitle,
+      cwd,
+      projectId: origMeta?.projectId || null,
+    };
   }
   if (method === 'thread.rollback') {
     const numTurns = Math.max(0, Number(params?.numTurns || 0));
@@ -1338,8 +1408,9 @@ async function handleRequest(method, params, source, clientWs) {
       status: 'inProgress',
       provider: 'antigravity',
     };
+    overlays.push(assistantItem);
     emitThreadEvent(threadId, { kind: 'status', status: 'active' });
-    emitThreadEvent(threadId, { kind: 'item', item: assistantItem });
+    emitThreadEvent(threadId, { kind: 'item', item: { ...assistantItem } });
 
     const threadMeta = latestThreads.get(threadId);
     threadLastProvider.set(threadId, 'antigravity');
@@ -1357,17 +1428,17 @@ async function handleRequest(method, params, source, clientWs) {
           emitThreadEvent(threadId, { kind: 'item', item: { ...assistantItem } });
         },
         onComplete: (full) => {
-          assistantItem.text = full;
+          assistantItem.text = full || assistantItem.text;
           assistantItem.status = 'completed';
-          overlays.push({ ...assistantItem });
           emitThreadEvent(threadId, { kind: 'item', item: { ...assistantItem } });
           emitThreadEvent(threadId, { kind: 'status', status: 'idle' });
         },
       })
       .catch((err) => {
-        assistantItem.text = `⚠️ Antigravity 调用失败：${err.message}`;
+        assistantItem.text = assistantItem.text
+          ? `${assistantItem.text}\n\n⚠️ Antigravity 中断：${err.message}`
+          : `⚠️ Antigravity 调用失败：${err.message}`;
         assistantItem.status = 'failed';
-        overlays.push({ ...assistantItem });
         emitThreadEvent(threadId, { kind: 'item', item: { ...assistantItem } });
         emitThreadEvent(threadId, { kind: 'status', status: 'idle' });
       });
