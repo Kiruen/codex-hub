@@ -424,11 +424,22 @@ class _ChatScreenState extends State<ChatScreen> {
         currentCwd: widget.thread.cwd,
         currentThreadId: widget.thread.id,
         onSelect: (item) {
+          final insert = '@${item.title} ';
+          final text = _inputCtrl.text;
+          final sel = _inputCtrl.selection;
+          final start = (sel.isValid && sel.start >= 0) ? sel.start : text.length;
+          final end = (sel.isValid && sel.end >= 0) ? sel.end : text.length;
+          final nextText = text.replaceRange(start, end, insert);
+          _inputCtrl.value = TextEditingValue(
+            text: nextText,
+            selection: TextSelection.collapsed(offset: start + insert.length),
+          );
           setState(() {
             if (!_pendingMentions.any((m) => m.uniqueKey == item.uniqueKey)) {
               _pendingMentions.add(item);
             }
           });
+          _focusNode.requestFocus();
         },
       ),
     );
@@ -442,9 +453,12 @@ class _ChatScreenState extends State<ChatScreen> {
     HapticFeedback.lightImpact();
     if (overrideText == null) _inputCtrl.clear();
 
+    final missingMentions = mentions
+        .where((m) => !rawText.contains('@${m.title}'))
+        .map((m) => '@${m.title}')
+        .join(' ');
     final displayBubble = [
-      if (mentions.isNotEmpty)
-        mentions.map((m) => '@${m.title}').join(' '),
+      if (missingMentions.isNotEmpty) missingMentions,
       rawText,
     ].where((s) => s.isNotEmpty).join('\n');
 
@@ -1906,8 +1920,8 @@ class _ChatScreenState extends State<ChatScreen> {
                   child: TextField(
                     controller: _inputCtrl,
                     focusNode: _focusNode,
-                    minLines: 1,
-                    maxLines: 5,
+                    minLines: 2,
+                    maxLines: 6,
                     textInputAction: TextInputAction.newline,
                     style: const TextStyle(color: Colors.white, fontSize: 15.5),
                     decoration: InputDecoration(
