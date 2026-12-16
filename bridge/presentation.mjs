@@ -199,10 +199,36 @@ export function toMobileItem(item, hint, onMediaPath) {
       break;
     case 'fileChange': {
       kind = 'tool';
-      const paths = (item.changes || []).slice(0, 20).map((c) => c.path).filter(Boolean);
-      title = `更新文件 (${paths.length || 1})`;
+      const rawChanges = Array.isArray(item.changes) ? item.changes.slice(0, 30) : [];
+      const changes = rawChanges.map((c) => {
+        const p = String(c.path || '');
+        const diff = typeof c.diff === 'string' ? c.diff.slice(0, 12_000) : '';
+        let additions = 0;
+        let deletions = 0;
+        if (diff) {
+          for (const line of diff.split('\n')) {
+            if (line.startsWith('+') && !line.startsWith('+++')) additions++;
+            else if (line.startsWith('-') && !line.startsWith('---')) deletions++;
+          }
+        }
+        return {
+          path: p,
+          name: basename(p) || p,
+          additions,
+          deletions,
+          diff,
+        };
+      });
+      const totalAdd = changes.reduce((s, c) => s + c.additions, 0);
+      const totalDel = changes.reduce((s, c) => s + c.deletions, 0);
+      title = `更新文件 (${changes.length || 1})`;
       text = title;
-      detail = paths.join('\n');
+      detail = changes.map((c) => c.path).filter(Boolean).join('\n');
+      if (changes.length) {
+        item._parsedChanges = changes;
+        item._totalAdd = totalAdd;
+        item._totalDel = totalDel;
+      }
       break;
     }
     case 'mcpToolCall':
@@ -232,6 +258,11 @@ export function toMobileItem(item, hint, onMediaPath) {
   if (detail) result.detail = clampText(detail);
   if (attachments.length) result.attachments = attachments;
   if (annotations.length) result.annotations = annotations.map(clampText);
+  if (item._parsedChanges) {
+    result.changes = item._parsedChanges;
+    result.additions = item._totalAdd || 0;
+    result.deletions = item._totalDel || 0;
+  }
   return result;
 }
 

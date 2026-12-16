@@ -263,6 +263,33 @@ class PromptRequest {
   }
 }
 
+class FileDiffEntry {
+  final String path;
+  final String name;
+  final int additions;
+  final int deletions;
+  final String diff;
+
+  const FileDiffEntry({
+    required this.path,
+    required this.name,
+    required this.additions,
+    required this.deletions,
+    required this.diff,
+  });
+
+  factory FileDiffEntry.fromJson(Map<String, dynamic> json) {
+    final p = (json['path'] ?? '').toString();
+    return FileDiffEntry(
+      path: p,
+      name: (json['name'] ?? p.split(RegExp(r'[\\/]')).last).toString(),
+      additions: (json['additions'] is num) ? (json['additions'] as num).toInt() : 0,
+      deletions: (json['deletions'] is num) ? (json['deletions'] as num).toInt() : 0,
+      diff: (json['diff'] ?? '').toString(),
+    );
+  }
+}
+
 class ChatItem {
   final String id;
   final String kind; // user, assistant, plan, reasoning, tool, system
@@ -272,6 +299,7 @@ class ChatItem {
   final String status; // streaming, completed, failed
   final List<ChatAttachment> attachments;
   final List<String> annotations;
+  final List<FileDiffEntry> changes;
 
   const ChatItem({
     required this.id,
@@ -282,6 +310,7 @@ class ChatItem {
     required this.status,
     this.attachments = const [],
     this.annotations = const [],
+    this.changes = const [],
   });
 
   bool get isStreaming => status == 'streaming';
@@ -293,6 +322,7 @@ class ChatItem {
     String? status,
     List<ChatAttachment>? attachments,
     List<String>? annotations,
+    List<FileDiffEntry>? changes,
   }) {
     return ChatItem(
       id: id,
@@ -303,6 +333,7 @@ class ChatItem {
       status: status ?? this.status,
       attachments: attachments ?? this.attachments,
       annotations: annotations ?? this.annotations,
+      changes: changes ?? this.changes,
     );
   }
 
@@ -315,6 +346,10 @@ class ChatItem {
         .map((e) => e.toString())
         .where((s) => s.isNotEmpty)
         .toList();
+    final chgs = ((json['changes'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => FileDiffEntry.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
     return ChatItem(
       id: (json['id'] ?? '').toString(),
       kind: (json['kind'] ?? 'assistant').toString(),
@@ -324,6 +359,7 @@ class ChatItem {
       status: (json['status'] ?? 'completed').toString(),
       attachments: atts,
       annotations: anns,
+      changes: chgs,
     );
   }
 }

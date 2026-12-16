@@ -11,6 +11,7 @@ import '../services/codex_client.dart';
 import '../widgets/attachment_widgets.dart';
 import '../widgets/codex_spinner.dart';
 import '../widgets/connection_sheet.dart';
+import '../widgets/diff_viewer.dart';
 import '../widgets/meta_sheets.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -578,6 +579,28 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  List<FileDiffEntry> _collectAllChangedFiles() {
+    final map = <String, FileDiffEntry>{};
+    for (final item in _items) {
+      for (final ch in item.changes) {
+        final key = ch.path.toLowerCase();
+        final prev = map[key];
+        if (prev == null) {
+          map[key] = ch;
+        } else {
+          map[key] = FileDiffEntry(
+            path: ch.path,
+            name: ch.name,
+            additions: prev.additions + ch.additions,
+            deletions: prev.deletions + ch.deletions,
+            diff: ch.diff.isNotEmpty ? ch.diff : prev.diff,
+          );
+        }
+      }
+    }
+    return map.values.toList();
+  }
+
   @override
   Widget build(BuildContext context) {
     final project = widget.client.findProject(widget.thread.projectId);
@@ -588,6 +611,7 @@ class _ChatScreenState extends State<ChatScreen> {
             .lastOrNull ??
         '';
     final activeQuestion = _detectActiveQuestion();
+    final changedFiles = _collectAllChangedFiles();
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -658,6 +682,11 @@ class _ChatScreenState extends State<ChatScreen> {
                   HapticFeedback.selectionClick();
                   setState(() => _dismissedQuestionIds.add(activeQuestion.id));
                 },
+              ),
+            if (changedFiles.isNotEmpty)
+              ChangedFilesSummaryPill(
+                files: changedFiles,
+                onTap: () => showChangedFilesSheet(context, changedFiles),
               ),
             _buildComposer(),
           ],
@@ -1099,7 +1128,66 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                   ],
                 ),
-                if (expanded && hasBody) ...[
+                if (expanded && item.changes.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  ...List.generate(item.changes.length, (ci) {
+                    final ch = item.changes[ci];
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => DiffDetailScreen(
+                              files: item.changes,
+                              initialIndex: ci,
+                            ),
+                          ),
+                        );
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            vertical: 6, horizontal: 4),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.description_outlined,
+                                size: 14, color: Color(0xFFA5B4FC)),
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: Text(
+                                ch.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Color(0xFFE4E4E7),
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                            if (ch.additions > 0)
+                              Text('+${ch.additions}',
+                                  style: const TextStyle(
+                                      color: Color(0xFF4ADE80),
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600)),
+                            if (ch.deletions > 0) ...[
+                              const SizedBox(width: 5),
+                              Text('-${ch.deletions}',
+                                  style: const TextStyle(
+                                      color: Color(0xFFF87171),
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600)),
+                            ],
+                            const SizedBox(width: 4),
+                            const Icon(Icons.chevron_right_rounded,
+                                size: 15, color: Color(0xFF636366)),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                ] else if (expanded && hasBody) ...[
                   const SizedBox(height: 8),
                   SelectableText(
                     isReasoning ? item.text : (item.detail ?? ''),
