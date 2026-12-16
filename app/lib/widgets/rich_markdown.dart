@@ -1,11 +1,33 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 
-/// Preprocesses AI Markdown + LaTeX math so formulas and CJK bold render cleanly
-/// without raw `\[`, `\frac`, `\boxed`, or broken `**text **。` markers.
+/// Preprocesses AI Markdown + LaTeX math + ChatGPT internal PUA tokens (`\uE200..\uE202`)
+/// so formulas, links, citations, chart widgets, and CJK bold render cleanly.
 String preprocessMarkdownForDisplay(String raw) {
   if (raw.isEmpty) return raw;
   var s = raw;
+
+  // 0a. ChatGPT internal URL tokens: \uE200url\uE202LABEL\uE202HREF\uE201 -> [LABEL](HREF)
+  s = s.replaceAllMapped(
+    RegExp('\uE200url\uE202([^\uE201\uE202]+)\uE202([^\uE201\uE202]+)\uE201'),
+    (m) => '[${m.group(1)!.trim()}](${m.group(2)!.trim()})',
+  );
+
+  // 0b. ChatGPT internal cite / navlist / entity tokens: strip cleanly
+  s = s.replaceAll(
+    RegExp('\uE200(?:cite|navlist|search|filecite)\uE202[^\uE201]*\uE201'),
+    '',
+  );
+
+  // 0c. ChatGPT internal genui chart widget JSON -> readable Markdown summary/table
+  s = s.replaceAllMapped(
+    RegExp('\uE200genui\uE202([^\uE201]*)\uE201'),
+    (m) => _formatGenUiWidget(m.group(1) ?? ''),
+  );
+
+  // 0d. Strip any remaining stray OpenAI PUA delimiter glyphs (\uE200-\uE20F)
+  s = s.replaceAll(RegExp('[\uE200-\uE20F]'), '');
 
   // 1. Convert \[ ... \] display math blocks into clean formatted formula blocks
   s = s.replaceAllMapped(RegExp(r'\\\[\s*([\s\S]*?)\s*\\\]'), (m) {
@@ -25,6 +47,49 @@ String preprocessMarkdownForDisplay(String raw) {
   });
 
   return s;
+}
+
+String _formatGenUiWidget(String jsonStr) {
+  try {
+    final obj = jsonDecode(jsonStr);
+    if (obj is Map && obj['charts_widget_v2'] is Map) {
+      final content = obj['charts_widget_v2']['content'];
+      if (content is Map) {
+        final xKey = (content['xKey'] ?? 'x').toString();
+        final series = ((content['series'] as List?) ?? const [])
+            .whereType<Map>()
+            .toList();
+        final data = ((content['data'] as List?) ?? const [])
+            .whereType<Map>()
+            .toList();
+        if (series.isNotEmpty && data.isNotEmpty) {
+          final headers = [
+            xKey,
+            ...series.map((s) => (s['label'] ?? s['dataKey'] ?? '').toString()),
+          ];
+          final buf = StringBuffer('\n| ${headers.join(' | ')} |\n');
+          buf.writeln('| ${headers.map((_) => '---').join(' | ')} |');
+          for (final row in data.take(15)) {
+            final cells = [
+              (row[xKey] ?? '').toString(),
+              ...series.map((s) {
+                final dk = s['dataKey']?.toString() ?? '';
+                final prefix = s['valuePrefix']?.toString() ?? '';
+                final v = row[dk];
+                return v != null ? '$prefix$v' : '-';
+              }),
+            ];
+            buf.writeln('| ${cells.join(' | ')} |');
+          }
+          if (data.length > 15) {
+            buf.writeln('\n*（共 ${data.length} 条数据，点右上角「网页继续」可看完整交互图表）*\n');
+          }
+          return buf.toString();
+        }
+      }
+    }
+  } catch (_) {}
+  return '\n> 📊 交互式图表组件（点右上角「网页继续」可查看完整图表）\n';
 }
 
 String _prettyLatex(String input) {

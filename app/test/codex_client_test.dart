@@ -121,6 +121,18 @@ void main() {
       expect(out.contains(r'\boxed'), false);
     });
 
+    test('preprocessMarkdownForDisplay cleans ChatGPT PUA url/cite/genui tokens', () {
+      const raw =
+          '参考 \uE200url\uE202SEC EDGAR\uE202https://sec.gov\uE201。\uE200cite\uE202turn1search2\uE201\n'
+          '\uE200genui\uE202{"charts_widget_v2":{"content":{"xKey":"date","series":[{"dataKey":"p","label":"收盘价","valuePrefix":"\$"}],"data":[{"date":"11/19","p":97.17}]}}}\uE201';
+      final out = preprocessMarkdownForDisplay(raw);
+      expect(out.contains('[SEC EDGAR](https://sec.gov)'), true);
+      expect(out.contains('turn1search2'), false);
+      expect(out.contains('| date | 收盘价 |'), true);
+      expect(out.contains(r'$97.17'), true);
+      expect(out.contains('\uE200'), false);
+    });
+
     test('ThreadMeta / ProjectMeta / HostMeta JSON round-trips cleanly', () {
       const tm = ThreadMeta(
         alias: 'My Thread',

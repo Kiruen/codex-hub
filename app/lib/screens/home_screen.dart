@@ -477,55 +477,89 @@ class _HomeScreenState extends State<HomeScreen> {
                     )
                   else
                     Flexible(
-                      child: ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(18, 12, 18, 24),
-                        itemCount: msgs.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 12),
-                        itemBuilder: (_, i) {
-                          final m = msgs[i];
-                          final isUser = m['role'] == 'user';
-                          final text = m['text']?.toString() ?? '';
-                          return Align(
-                            alignment: isUser
-                                ? Alignment.centerRight
-                                : Alignment.centerLeft,
-                            child: Container(
-                              constraints: const BoxConstraints(maxWidth: 320),
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 13, vertical: 10),
-                              decoration: BoxDecoration(
-                                color: isUser
-                                    ? const Color(0xFF26262A)
-                                    : const Color(0xFF1A1A1E),
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                              child: isUser
-                                  ? SelectableText(
-                                      text,
-                                      style: const TextStyle(
-                                        color: Color(0xFFE5E5EA),
-                                        fontSize: 14,
-                                        height: 1.48,
-                                      ),
-                                    )
-                                  : MarkdownBody(
-                                      data: preprocessMarkdownForDisplay(text),
-                                      selectable: true,
-                                      styleSheet: codexMarkdownStyleSheet(
-                                          fontSize: 14.2),
-                                      onTapLink: (label, href, _) {
-                                        if (href != null &&
-                                            href.startsWith('http')) {
-                                          launchUrl(Uri.parse(href),
-                                              mode: LaunchMode
-                                                  .externalApplication);
-                                        }
-                                      },
+                      child: Builder(builder: (bctx) {
+                        final scrollCtrl = ScrollController();
+                        return Stack(
+                          children: [
+                            ListView.separated(
+                              controller: scrollCtrl,
+                              padding:
+                                  const EdgeInsets.fromLTRB(18, 12, 18, 64),
+                              itemCount: msgs.length,
+                              separatorBuilder: (_, __) =>
+                                  const SizedBox(height: 12),
+                              itemBuilder: (_, i) {
+                                final m = msgs[i];
+                                final isUser = m['role'] == 'user';
+                                final text = m['text']?.toString() ?? '';
+                                return Align(
+                                  alignment: isUser
+                                      ? Alignment.centerRight
+                                      : Alignment.centerLeft,
+                                  child: Container(
+                                    constraints:
+                                        const BoxConstraints(maxWidth: 320),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 13, vertical: 10),
+                                    decoration: BoxDecoration(
+                                      color: isUser
+                                          ? const Color(0xFF26262A)
+                                          : const Color(0xFF1A1A1E),
+                                      borderRadius: BorderRadius.circular(14),
                                     ),
+                                    child: isUser
+                                        ? SelectableText(
+                                            text,
+                                            style: const TextStyle(
+                                              color: Color(0xFFE5E5EA),
+                                              fontSize: 14,
+                                              height: 1.48,
+                                            ),
+                                          )
+                                        : MarkdownBody(
+                                            data: preprocessMarkdownForDisplay(
+                                                text),
+                                            selectable: true,
+                                            styleSheet: codexMarkdownStyleSheet(
+                                                fontSize: 14.2),
+                                            onTapLink: (label, href, _) {
+                                              if (href != null &&
+                                                  href.startsWith('http')) {
+                                                launchUrl(Uri.parse(href),
+                                                    mode: LaunchMode
+                                                        .externalApplication);
+                                              }
+                                            },
+                                          ),
+                                  ),
+                                );
+                              },
                             ),
-                          );
-                        },
-                      ),
+                            Positioned(
+                              right: 16,
+                              bottom: 14,
+                              child: FloatingActionButton.small(
+                                heroTag: 'cg_jump_bottom',
+                                backgroundColor: const Color(0xFF26262B),
+                                foregroundColor: Colors.white,
+                                tooltip: '跳到最新位置',
+                                onPressed: () {
+                                  if (!scrollCtrl.hasClients) return;
+                                  HapticFeedback.selectionClick();
+                                  scrollCtrl.animateTo(
+                                    scrollCtrl.position.maxScrollExtent,
+                                    duration: const Duration(milliseconds: 280),
+                                    curve: Curves.easeOutCubic,
+                                  );
+                                },
+                                child: const Icon(
+                                    Icons.arrow_downward_rounded,
+                                    size: 18),
+                              ),
+                            ),
+                          ],
+                        );
+                      }),
                     ),
                 ],
               );
