@@ -1645,7 +1645,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         }
                         if (lastPrompt != null && !_sending) {
                           HapticFeedback.lightImpact();
-                          _send(overrideText: lastPrompt);
+                          _send(lastPrompt);
                         }
                       },
                     ),
