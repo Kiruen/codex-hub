@@ -102,6 +102,16 @@ $itemLog.Add_Click({ Start-Process explorer.exe $BridgeDir })
 
 [void]$menu.Items.Add([System.Windows.Forms.ToolStripSeparator]::new())
 
+$itemLoginCodex = [System.Windows.Forms.ToolStripMenuItem]::new("登录 Codex / ChatGPT…")
+$itemLoginCodex.Add_Click({ Start-Process powershell.exe -ArgumentList "-NoExit", "-Command", "codex login" })
+[void]$menu.Items.Add($itemLoginCodex)
+
+$itemLoginAgy = [System.Windows.Forms.ToolStripMenuItem]::new("登录 Antigravity (Gemini)…")
+$itemLoginAgy.Add_Click({ Start-Process powershell.exe -ArgumentList "-NoExit", "-Command", "agy" })
+[void]$menu.Items.Add($itemLoginAgy)
+
+[void]$menu.Items.Add([System.Windows.Forms.ToolStripSeparator]::new())
+
 $itemExit = [System.Windows.Forms.ToolStripMenuItem]::new("退出托盘图标")
 $itemExit.Add_Click({
     $tray.Visible = $false

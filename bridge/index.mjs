@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -1225,6 +1226,65 @@ const httpServer = createServer((req, res) => {
     );
     return;
   }
+  if (url.pathname === '/api/accounts') {
+    const force = url.searchParams.get('force') === '1';
+    antigravity
+      .listModels(force)
+      .then((agyInfo) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            codex: {
+              loggedIn: Boolean(chatgpt.readToken()),
+            },
+            antigravity: {
+              available: agyInfo.available,
+              loggedIn: agyInfo.loggedIn,
+              modelCount: agyInfo.models?.length || 0,
+            },
+          }),
+        );
+      })
+      .catch((err) => {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      });
+    return;
+  }
+  if (url.pathname === '/api/accounts/login' && req.method === 'POST') {
+    const remote = req.socket?.remoteAddress || '';
+    const isLocal =
+      remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+    if (!isLocal) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: '仅允许本机桌面端触发登录窗口' }));
+      return;
+    }
+    const provider = String(url.searchParams.get('provider') || '').trim().toLowerCase();
+    const cmdMap = {
+      codex: 'codex login',
+      antigravity: 'agy',
+    };
+    const launchCmd = cmdMap[provider];
+    if (!launchCmd) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: '未知登录目标' }));
+      return;
+    }
+    try {
+      spawn(
+        'cmd.exe',
+        ['/c', 'start', '""', 'powershell.exe', '-NoExit', '-Command', launchCmd],
+        { detached: true, stdio: 'ignore', windowsHide: false },
+      ).unref();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, launched: launchCmd }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message }));
+    }
+    return;
+  }
   if (url.pathname === '/' || url.pathname === '/admin') {
     const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Codex Bridge · ${hostName}</title>
 <style>
@@ -1232,19 +1292,35 @@ const httpServer = createServer((req, res) => {
 .wrap{max-width:680px;margin:0 auto}.head{display:flex;align-items:center;justify-content:space-between;margin-bottom:20px}
 .title{font-size:22px;font-weight:700;display:flex;align-items:center;gap:10px}.dot{width:10px;height:10px;border-radius:50%;background:#34d399;display:inline-block}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin-bottom:16px}
-.card{background:#141417;border:1px solid #27272a;border-radius:16px;padding:16px}
+.card{background:#141417;border:1px solid #27272a;border-radius:16px;padding:16px;margin-bottom:16px}
+.card-title{font-size:15px;font-weight:600;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center}
 .k{font-size:12px;color:#a1a1aa;margin-bottom:6px}.v{font-size:22px;font-weight:600}
-.row{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid #222226;font-size:14px}
+.row{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid #222226;font-size:14px;gap:12px}
 .row:last-child{border-bottom:none}.badge{padding:3px 10px;border-radius:99px;font-size:12px;font-weight:600}
-.ok{background:#064e3b;color:#34d399}.off{background:#3f1d24;color:#fca5a5}
+.ok{background:#064e3b;color:#34d399}.warn{background:#3f2a0d;color:#fbbf24}.off{background:#3f1d24;color:#fca5a5}
 code{background:#1f1f23;padding:3px 8px;border-radius:8px;font-size:13px;color:#e4e4e7}
+.btn{background:#27272a;color:#f4f4f5;border:1px solid #3f3f46;border-radius:10px;padding:6px 12px;font-size:12.5px;font-weight:600;cursor:pointer}
+.btn:hover{background:#3f3f46}.btn-primary{background:#2563eb;border-color:#3b82f6}.btn-primary:hover{background:#1d4ed8}
+.actions{display:flex;align-items:center;gap:8px}
 </style></head><body><div class="wrap">
 <div class="head"><div class="title"><span class="dot" id="dot"></span>Codex Bridge · ${hostName}</div><span class="badge ok" id="relayBadge">检测中…</span></div>
 <div class="grid">
-<div class="card"><div class="k">已同步项目</div><div class="v" id="projects">-</div></div>
-<div class="card"><div class="k">已同步对话</div><div class="v" id="threads">-</div></div>
-<div class="card"><div class="k">直连手机数</div><div class="v" id="clients">-</div></div>
-<div class="card"><div class="k">运行时长</div><div class="v" id="uptime">-</div></div>
+<div class="card" style="margin-bottom:0"><div class="k">已同步项目</div><div class="v" id="projects">-</div></div>
+<div class="card" style="margin-bottom:0"><div class="k">已同步对话</div><div class="v" id="threads">-</div></div>
+<div class="card" style="margin-bottom:0"><div class="k">直连手机数</div><div class="v" id="clients">-</div></div>
+<div class="card" style="margin-bottom:0"><div class="k">运行时长</div><div class="v" id="uptime">-</div></div>
+</div>
+<div class="card">
+<div class="card-title"><span>账号与引擎登录 (Accounts & Providers)</span><button class="btn" onclick="refreshAccounts(true)">刷新状态</button></div>
+<div class="row">
+  <div><strong>Codex / ChatGPT</strong><div style="font-size:12px;color:#71717a;margin-top:2px">~/.codex/auth.json · 用于 Codex 编程与 ChatGPT 历史读取</div></div>
+  <div class="actions"><span class="badge warn" id="codexAcc">检测中…</span><button class="btn btn-primary" onclick="triggerLogin('codex')">登录 Codex</button></div>
+</div>
+<div class="row">
+  <div><strong>Antigravity (Gemini)</strong><div style="font-size:12px;color:#71717a;margin-top:2px">agy CLI · 用于同对话跨引擎切换与 Context Handoff</div></div>
+  <div class="actions"><span class="badge warn" id="agyAcc">检测中…</span><button class="btn btn-primary" onclick="triggerLogin('antigravity')">登录 Antigravity</button></div>
+</div>
+<div id="loginMsg" style="font-size:12px;color:#34d399;margin-top:8px;min-height:16px"></div>
 </div>
 <div class="card">
 <div class="row"><span>主机标识 (Host ID)</span><code id="hostId">${hostId}</code></div>
@@ -1261,7 +1337,20 @@ document.getElementById('uptime').textContent=m>0?m+'m '+s+'s':s+'s';
 const b=document.getElementById('relayBadge');
 b.textContent=d.relayConnected?'1.15 中转已连接':'中转重连中';
 b.className='badge '+(d.relayConnected?'ok':'off');}catch{}}
-refresh();setInterval(refresh,3000);
+async function refreshAccounts(force){try{const r=await fetch('/api/accounts'+(force?'?force=1':''));const d=await r.json();
+const cb=document.getElementById('codexAcc');
+cb.textContent=d.codex?.loggedIn?'已登录':'未登录';
+cb.className='badge '+(d.codex?.loggedIn?'ok':'warn');
+const ab=document.getElementById('agyAcc');
+if(!d.antigravity?.available){ab.textContent='未安装 agy';ab.className='badge off';}
+else if(d.antigravity?.loggedIn){ab.textContent='已登录 ('+(d.antigravity.modelCount||0)+' 模型)';ab.className='badge ok';}
+else{ab.textContent='未登录';ab.className='badge warn';}}catch{}}
+async function triggerLogin(provider){const el=document.getElementById('loginMsg');el.style.color='#7dd3fc';el.textContent='正在打开登录终端…';
+try{const r=await fetch('/api/accounts/login?provider='+encodeURIComponent(provider),{method:'POST'});const d=await r.json();
+if(!r.ok){el.style.color='#fca5a5';el.textContent='启动失败: '+(d.error||r.status);return;}
+el.style.color='#34d399';el.textContent='已在桌面弹出 '+d.launched+' 登录窗口，完成登录后点右上角「刷新状态」即可生效。';}
+catch(e){el.style.color='#fca5a5';el.textContent='请求失败: '+e.message;}}
+refresh();refreshAccounts(false);setInterval(refresh,3000);
 </script></body></html>`;
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(html);
