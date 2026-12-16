@@ -437,7 +437,18 @@ class _MentionPickerSheetState extends State<MentionPickerSheet> {
         }
       }
     }
-    return out;
+    // Float most frequently used @ mentions (threads, skills, ChatGPT, files, projects) to the top!
+    final indexed = out.asMap().entries.toList();
+    indexed.sort((a, b) {
+      final ca = c.getMentionUsageCount(a.value.kind, a.value.id);
+      final cb = c.getMentionUsageCount(b.value.kind, b.value.id);
+      if (ca != cb) return cb.compareTo(ca);
+      final ta = c.getMentionLastUsedAt(a.value.kind, a.value.id);
+      final tb = c.getMentionLastUsedAt(b.value.kind, b.value.id);
+      if (ta != tb) return tb.compareTo(ta);
+      return a.key.compareTo(b.key);
+    });
+    return indexed.map((e) => e.value).toList();
   }
 
   IconData _iconFor(MentionItem item) {
@@ -602,9 +613,11 @@ class _MentionPickerSheetState extends State<MentionPickerSheet> {
 
   Widget _buildRow(MentionItem item) {
     final badgeColor = item.badgeColor ?? const Color(0xFFA5B4FC);
+    final useCount = widget.client.getMentionUsageCount(item.kind, item.id);
     return InkWell(
       onTap: () {
         HapticFeedback.selectionClick();
+        widget.client.recordMentionUsage(item.kind, item.id);
         Navigator.pop(context);
         widget.onSelect(item);
       },
@@ -622,15 +635,40 @@ class _MentionPickerSheetState extends State<MentionPickerSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    item.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w500,
-                    ),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          item.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      if (useCount > 0) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 5, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF2D2518),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            '★ 常用 ×$useCount',
+                            style: const TextStyle(
+                              color: Color(0xFFFBBF24),
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                   const SizedBox(height: 4),
                   Row(

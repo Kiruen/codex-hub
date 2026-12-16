@@ -1,0 +1,226 @@
+import { execFile, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+const FALLBACK_MODELS = [
+  { slug: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'] },
+  { slug: 'gemini-4-carbon', name: 'Gemini 4 Carbon', efforts: ['low', 'medium', 'high', 'xhigh'] },
+  { slug: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['low', 'medium', 'high'] },
+  { slug: 'claude-opus-5.5', name: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high', 'xhigh'] },
+  { slug: 'claude-sonnet-5.5', name: 'Claude Sonnet 5.5', efforts: ['low', 'medium', 'high'] },
+];
+
+export function createAntigravityProvider() {
+  let cachedModels = null;
+  let cachedAt = 0;
+  let cachedLoggedIn = false;
+  const activeProcs = new Map(); // threadId -> ChildProcess
+  const threadConvMap = new Map(); // threadId -> agy conversationId
+
+  function findBinary() {
+    const candidates = [
+      process.env.AGY_BIN,
+      join(homedir(), 'AppData', 'Local', 'agy', 'bin', 'agy.exe'),
+      'agy',
+    ].filter(Boolean);
+    for (const c of candidates) {
+      if (c === 'agy' || existsSync(c)) return c;
+    }
+    return '';
+  }
+
+  function isAvailable() {
+    const bin = findBinary();
+    return Boolean(bin && (bin !== 'agy' || process.platform !== 'win32'));
+  }
+
+  async function listModels(force = false) {
+    if (!force && cachedModels && Date.now() - cachedAt < 60_000) {
+      return {
+        available: isAvailable(),
+        loggedIn: cachedLoggedIn,
+        models: cachedModels,
+      };
+    }
+    const bin = findBinary();
+    if (!bin) {
+      cachedModels = FALLBACK_MODELS;
+      cachedLoggedIn = false;
+      cachedAt = Date.now();
+      return { available: false, loggedIn: false, models: cachedModels };
+    }
+
+    const parsed = await new Promise((resolve) => {
+      execFile(bin, ['models'], { timeout: 10_000, windowsHide: true }, (err, stdout, stderr) => {
+        const out = `${stdout || ''}\n${stderr || ''}`;
+        if (err || /please sign in/i.test(out)) {
+          resolve({ loggedIn: false, models: FALLBACK_MODELS });
+          return;
+        }
+        const models = [];
+        for (const rawLine of String(stdout || '').split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line || /^fetching/i.test(line) || /^available/i.test(line) || /^-+$/.test(line)) {
+            continue;
+          }
+          // Parse lines like: "gemini-4-neon   Gemini 4 Neon" or "* gemini-4-neon (default)"
+          const clean = line.replace(/^[*•\-\s]+/, '').trim();
+          const m = clean.match(/^([a-zA-Z0-9._:/-]+)(?:\s+(.*))?$/);
+          if (!m) continue;
+          const slug = m[1];
+          const display = (m[2] || slug).replace(/\(default\)/i, '').trim() || slug;
+          models.push({
+            slug,
+            name: display,
+            efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+          });
+        }
+        resolve({
+          loggedIn: true,
+          models: models.length ? models : FALLBACK_MODELS,
+        });
+      });
+    });
+
+    cachedModels = parsed.models;
+    cachedLoggedIn = parsed.loggedIn;
+    cachedAt = Date.now();
+    return {
+      available: true,
+      loggedIn: cachedLoggedIn,
+      models: cachedModels,
+    };
+  }
+
+  async function sendTurn({
+    threadId,
+    cwd,
+    model,
+    effort,
+    text,
+    handoffContext,
+    onDelta,
+    onComplete,
+  }) {
+    const bin = findBinary();
+    if (!bin) {
+      throw new Error('当前主机未安装 Antigravity CLI (agy)');
+    }
+
+    const promptText = handoffContext
+      ? `${handoffContext}\n\n[Current User Message]:\n${text}`
+      : text;
+
+    const args = ['-p', '--output-format', 'stream-json', '--dangerously-skip-permissions'];
+    if (model) args.push('--model', model);
+    if (effort) args.push('--effort', effort);
+    const prevConvId = threadConvMap.get(threadId);
+    if (prevConvId) args.push('--conversation', prevConvId);
+    args.push(promptText);
+
+    return new Promise((resolve, reject) => {
+      const child = spawn(bin, args, {
+        cwd: cwd && existsSync(cwd) ? cwd : homedir(),
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      activeProcs.set(threadId, child);
+
+      let buf = '';
+      let stderrText = '';
+      let fullReply = '';
+
+      const handleLine = (line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        try {
+          const ev = JSON.parse(trimmed);
+          if (ev.conversation_id || ev.conversationId || ev.session_id) {
+            threadConvMap.set(
+              threadId,
+              String(ev.conversation_id || ev.conversationId || ev.session_id),
+            );
+          }
+          const delta =
+            ev.delta?.text ??
+            ev.delta ??
+            ev.text ??
+            ev.content ??
+            ev.result ??
+            '';
+          if (typeof delta === 'string' && delta) {
+            if (ev.type === 'result' && fullReply) {
+              // Final result already streamed
+            } else {
+              fullReply += delta;
+              onDelta?.(delta, fullReply);
+            }
+          }
+        } catch {
+          // Non-JSON plain text fallback
+          if (!/^fetching/i.test(trimmed)) {
+            const chunk = fullReply ? `\n${trimmed}` : trimmed;
+            fullReply += chunk;
+            onDelta?.(chunk, fullReply);
+          }
+        }
+      };
+
+      child.stdout.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        let nl;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          handleLine(line);
+        }
+      });
+
+      child.stderr.on('data', (chunk) => {
+        stderrText += chunk.toString('utf8');
+      });
+
+      child.on('error', (err) => {
+        activeProcs.delete(threadId);
+        reject(new Error(`启动 Antigravity 失败: ${err.message}`));
+      });
+
+      child.on('close', (code) => {
+        activeProcs.delete(threadId);
+        if (buf.trim()) handleLine(buf);
+        if (code !== 0 && !fullReply) {
+          const msg = stderrText.trim() || `Antigravity 退出码 ${code}`;
+          if (/sign in/i.test(msg)) {
+            cachedLoggedIn = false;
+            reject(new Error('当前主机 Antigravity CLI 尚未登录，请在该主机终端运行 `agy` 完成登录'));
+          } else {
+            reject(new Error(msg.slice(0, 260)));
+          }
+          return;
+        }
+        onComplete?.(fullReply);
+        resolve({ reply: fullReply, conversationId: threadConvMap.get(threadId) || '' });
+      });
+    });
+  }
+
+  function interrupt(threadId) {
+    const proc = activeProcs.get(threadId);
+    if (proc && !proc.killed) {
+      proc.kill();
+      activeProcs.delete(threadId);
+      return true;
+    }
+    return false;
+  }
+
+  return {
+    id: 'antigravity',
+    name: 'Antigravity (Gemini)',
+    isAvailable,
+    listModels,
+    sendTurn,
+    interrupt,
+  };
+}

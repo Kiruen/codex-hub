@@ -8,9 +8,14 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { AppServer, RpcError } from './rpc.mjs';
 import { boundDelta, guessMime, toMobileItem, visibleItemTypes } from './presentation.mjs';
 import { createChatGptModule } from './chatgpt.mjs';
+import { buildContextHandoff } from './providers/handoff.mjs';
+import { createAntigravityProvider } from './providers/antigravity.mjs';
 
 const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
 const chatgpt = createChatGptModule(codexHome);
+const antigravity = createAntigravityProvider();
+const threadLastProvider = new Map(); // threadId -> 'codex' | 'antigravity'
+const threadProviderOverlays = new Map(); // threadId -> ChatItem[]
 const hostId = process.env.BRIDGE_ID || hostname().toLowerCase().replace(/[^a-z0-9_.-]/g, '-');
 const hostName = process.env.BRIDGE_NAME || hostname();
 const directPort = Number(process.env.DIRECT_PORT || 17880);
@@ -885,12 +890,20 @@ async function handleRequest(method, params, source, clientWs) {
   }
   if (method === 'thread.read' || method === 'thread.subscribe') {
     const value = await snapshotThread(threadId);
+    const overlays = threadProviderOverlays.get(threadId);
+    if (overlays && overlays.length) {
+      value.items = [...(value.items || []), ...overlays];
+    }
     if (method === 'thread.subscribe') {
       addSubscription(threadId, value, source, clientWs);
     }
     return value;
   }
   if (method === 'thread.interrupt') {
+    if (antigravity.interrupt(threadId)) {
+      emitThreadEvent(threadId, { kind: 'status', status: 'idle' });
+      return { threadId, interrupted: true };
+    }
     await app.ensure();
     const turnId = activeTurns.get(threadId) || latestTurn.get(threadId)?.turn_id;
     await app.call('turn/interrupt', turnId ? { threadId, turnId } : { threadId });
@@ -967,6 +980,44 @@ async function handleRequest(method, params, source, clientWs) {
     const messageId = String(params?.messageId || randomUUID());
     return deliver({ ...params, cwd: ws }, true, messageId);
   }
+  if (method === 'providers.list') {
+    const force = params?.force === true;
+    const cachePath = join(codexHome, 'models_cache.json');
+    let codexModels = [];
+    if (existsSync(cachePath)) {
+      try {
+        const data = JSON.parse(readFileSync(cachePath, 'utf8'));
+        codexModels = (data?.models || [])
+          .filter((m) => m && m.slug && m.visibility !== 'hide')
+          .map((m) => ({
+            slug: String(m.slug),
+            name: String(m.display_name || m.slug),
+            efforts: Array.isArray(m.supported_reasoning_levels)
+              ? m.supported_reasoning_levels.map((e) => String(e.effort || '')).filter(Boolean)
+              : ['low', 'medium', 'high'],
+          }));
+      } catch {}
+    }
+    const agyInfo = await antigravity.listModels(force);
+    return {
+      providers: [
+        {
+          id: 'codex',
+          name: 'Codex',
+          available: true,
+          loggedIn: true,
+          models: codexModels,
+        },
+        {
+          id: 'antigravity',
+          name: 'Antigravity',
+          available: agyInfo.available,
+          loggedIn: agyInfo.loggedIn,
+          models: agyInfo.models,
+        },
+      ],
+    };
+  }
   if (method === 'models.list') {
     const cachePath = join(codexHome, 'models_cache.json');
     if (!existsSync(cachePath)) return { models: [] };
@@ -1014,6 +1065,119 @@ async function handleRequest(method, params, source, clientWs) {
   }
   if (method !== 'thread.send' && method !== 'thread.start') {
     throw new Error('操作不受支持: ' + method);
+  }
+
+  const targetProvider = String(params?.provider || 'codex').trim().toLowerCase();
+  if (method === 'thread.send' && threadId && targetProvider === 'antigravity') {
+    const prevProvider = threadLastProvider.get(threadId) || 'codex';
+    const overlays = threadProviderOverlays.get(threadId) || [];
+    threadProviderOverlays.set(threadId, overlays);
+
+    let handoffContext = '';
+    if (prevProvider !== 'antigravity') {
+      const snap = await snapshotThread(threadId).catch(() => ({ title: '', items: [] }));
+      const combinedItems = [...(snap.items || []), ...overlays];
+      const threadMeta = latestThreads.get(threadId);
+      handoffContext = buildContextHandoff({
+        fromProvider: prevProvider,
+        toProvider: 'antigravity',
+        threadTitle: snap.title || threadMeta?.title || '',
+        cwd: threadMeta?.cwd || params?.cwd || '',
+        items: combinedItems,
+      });
+      const handoffItem = {
+        id: `handoff-${Date.now()}`,
+        kind: 'reasoning',
+        title: `Context Handoff · ${prevProvider} → Antigravity (${params?.model || 'default'})`,
+        text: handoffContext,
+        status: 'completed',
+      };
+      overlays.push(handoffItem);
+      emitThreadEvent(threadId, { kind: 'item', item: handoffItem });
+    }
+
+    const userItem = {
+      id: `agy-u-${Date.now()}`,
+      kind: 'user',
+      text: String(params?.text || ''),
+      status: 'completed',
+    };
+    overlays.push(userItem);
+    emitThreadEvent(threadId, { kind: 'item', item: userItem });
+
+    const assistantId = `agy-a-${Date.now()}`;
+    const assistantItem = {
+      id: assistantId,
+      kind: 'assistant',
+      text: '',
+      status: 'inProgress',
+      provider: 'antigravity',
+    };
+    emitThreadEvent(threadId, { kind: 'status', status: 'active' });
+    emitThreadEvent(threadId, { kind: 'item', item: assistantItem });
+
+    const threadMeta = latestThreads.get(threadId);
+    threadLastProvider.set(threadId, 'antigravity');
+
+    antigravity
+      .sendTurn({
+        threadId,
+        cwd: threadMeta?.cwd || params?.cwd || '',
+        model: params?.model ? String(params.model) : undefined,
+        effort: params?.reasoningEffort ? String(params.reasoningEffort) : undefined,
+        text: String(params?.text || ''),
+        handoffContext,
+        onDelta: (_delta, full) => {
+          assistantItem.text = full;
+          emitThreadEvent(threadId, { kind: 'item', item: { ...assistantItem } });
+        },
+        onComplete: (full) => {
+          assistantItem.text = full;
+          assistantItem.status = 'completed';
+          overlays.push({ ...assistantItem });
+          emitThreadEvent(threadId, { kind: 'item', item: { ...assistantItem } });
+          emitThreadEvent(threadId, { kind: 'status', status: 'idle' });
+        },
+      })
+      .catch((err) => {
+        assistantItem.text = `⚠️ Antigravity 调用失败：${err.message}`;
+        assistantItem.status = 'failed';
+        overlays.push({ ...assistantItem });
+        emitThreadEvent(threadId, { kind: 'item', item: { ...assistantItem } });
+        emitThreadEvent(threadId, { kind: 'status', status: 'idle' });
+      });
+
+    return { threadId, provider: 'antigravity', accepted: true };
+  }
+
+  // Context Handoff when switching BACK from Antigravity -> Codex
+  if (method === 'thread.send' && threadId && targetProvider === 'codex') {
+    const prevProvider = threadLastProvider.get(threadId) || 'codex';
+    if (prevProvider === 'antigravity') {
+      const overlays = threadProviderOverlays.get(threadId) || [];
+      const threadMeta = latestThreads.get(threadId);
+      const handoffContext = buildContextHandoff({
+        fromProvider: 'antigravity',
+        toProvider: 'codex',
+        threadTitle: threadMeta?.title || '',
+        cwd: threadMeta?.cwd || '',
+        items: overlays,
+      });
+      const handoffItem = {
+        id: `handoff-${Date.now()}`,
+        kind: 'reasoning',
+        title: 'Context Handoff · Antigravity → Codex',
+        text: handoffContext,
+        status: 'completed',
+      };
+      overlays.push(handoffItem);
+      emitThreadEvent(threadId, { kind: 'item', item: handoffItem });
+      params = {
+        ...params,
+        text: `${handoffContext}\n\n[Current User Message]:\n${params.text || ''}`,
+      };
+      threadLastProvider.set(threadId, 'codex');
+    }
   }
 
   const operationKey = threadId ?? 'new:' + (params.cwd || 'default');

@@ -79,6 +79,8 @@ class CodexClient extends ChangeNotifier {
   static const _kMetaCache = 'codex_meta_cache_v1';
   static const _kUnreadBaseline = 'codex_unread_baseline_v1';
   static const _kExactTime = 'codex_exact_time_v1';
+  static const _kModelUsage = 'codex_model_usage_v1';
+  static const _kMentionUsage = 'codex_mention_usage_v1';
 
   List<String> directUrls = List<String>.from(kDefaultDirectEndpoints);
   String relayUrl = kDefaultRelayUrl;
@@ -104,6 +106,9 @@ class CodexClient extends ChangeNotifier {
   final Map<String, Future<Uint8List?>> _mediaInFlight = {};
   final Map<String, Map<String, dynamic>> _mentionCatalogCache = {};
   final Map<String, List<Map<String, dynamic>>> _hostModelsCache = {};
+  final Map<String, List<Map<String, dynamic>>> _hostProvidersCache = {};
+  final Map<String, Map<String, dynamic>> modelUsage = {};
+  final Map<String, Map<String, dynamic>> mentionUsage = {};
 
   int _reqSerial = 0;
   int _gen = 0;
@@ -581,6 +586,32 @@ class CodexClient extends ChangeNotifier {
     }
     mode = ConnectionMode.fromString(prefs.getString(_kMode));
     exactTime = prefs.getBool(_kExactTime) ?? false;
+    final usageRaw = prefs.getString(_kModelUsage);
+    if (usageRaw != null && usageRaw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(usageRaw) as Map;
+        modelUsage.clear();
+        for (final entry in decoded.entries) {
+          if (entry.value is Map) {
+            modelUsage[entry.key.toString()] =
+                Map<String, dynamic>.from(entry.value as Map);
+          }
+        }
+      } catch (_) {}
+    }
+    final mentionUsageRaw = prefs.getString(_kMentionUsage);
+    if (mentionUsageRaw != null && mentionUsageRaw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(mentionUsageRaw) as Map;
+        mentionUsage.clear();
+        for (final entry in decoded.entries) {
+          if (entry.value is Map) {
+            mentionUsage[entry.key.toString()] =
+                Map<String, dynamic>.from(entry.value as Map);
+          }
+        }
+      } catch (_) {}
+    }
 
     final cached = prefs.getString(_kCache);
     if (cached != null && cached.isNotEmpty) {
@@ -1206,11 +1237,118 @@ class CodexClient extends ChangeNotifier {
         .toList();
   }
 
+  Future<void> recordMentionUsage(String kind, String id) async {
+    if (kind.isEmpty || id.isEmpty) return;
+    final key = '$kind::$id';
+    final entry = Map<String, dynamic>.from(mentionUsage[key] ?? const {});
+    entry['count'] = ((entry['count'] as num?)?.toInt() ?? 0) + 1;
+    entry['lastUsedAt'] = DateTime.now().millisecondsSinceEpoch;
+    mentionUsage[key] = entry;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kMentionUsage, jsonEncode(mentionUsage));
+  }
+
+  int getMentionUsageCount(String kind, String id) {
+    final entry = mentionUsage['$kind::$id'];
+    return (entry?['count'] as num?)?.toInt() ?? 0;
+  }
+
+  int getMentionLastUsedAt(String kind, String id) {
+    final entry = mentionUsage['$kind::$id'];
+    return (entry?['lastUsedAt'] as num?)?.toInt() ?? 0;
+  }
+
+  Future<void> recordModelUsage(
+    String provider,
+    String? modelSlug,
+    String? effort,
+  ) async {
+    if (modelSlug == null || modelSlug.isEmpty) return;
+    final key = '$provider::$modelSlug';
+    final entry = Map<String, dynamic>.from(modelUsage[key] ?? const {});
+    entry['count'] = ((entry['count'] as num?)?.toInt() ?? 0) + 1;
+    entry['lastUsedAt'] = DateTime.now().millisecondsSinceEpoch;
+    if (effort != null && effort.isNotEmpty) {
+      final efforts = Map<String, dynamic>.from(
+          (entry['efforts'] is Map) ? (entry['efforts'] as Map) : const {});
+      efforts[effort] = ((efforts[effort] as num?)?.toInt() ?? 0) + 1;
+      entry['efforts'] = efforts;
+    }
+    modelUsage[key] = entry;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kModelUsage, jsonEncode(modelUsage));
+  }
+
+  int getModelUsageCount(String provider, String modelSlug) {
+    final entry = modelUsage['$provider::$modelSlug'];
+    return (entry?['count'] as num?)?.toInt() ?? 0;
+  }
+
+  String? getPreferredEffort(String provider, String modelSlug) {
+    final entry = modelUsage['$provider::$modelSlug'];
+    if (entry == null || entry['efforts'] is! Map) return null;
+    final efforts = entry['efforts'] as Map;
+    String? best;
+    int bestCount = 0;
+    for (final e in efforts.entries) {
+      final c = (e.value as num?)?.toInt() ?? 0;
+      if (c > bestCount) {
+        bestCount = c;
+        best = e.key.toString();
+      }
+    }
+    return best;
+  }
+
+  List<Map<String, dynamic>> sortModelsByUsage(
+    String provider,
+    List<Map<String, dynamic>> models,
+  ) {
+    final indexed = models.asMap().entries.toList();
+    indexed.sort((a, b) {
+      final ka = '$provider::${a.value['slug']}';
+      final kb = '$provider::${b.value['slug']}';
+      final ca = (modelUsage[ka]?['count'] as num?)?.toInt() ?? 0;
+      final cb = (modelUsage[kb]?['count'] as num?)?.toInt() ?? 0;
+      if (ca != cb) return cb.compareTo(ca);
+      final ta = (modelUsage[ka]?['lastUsedAt'] as num?)?.toInt() ?? 0;
+      final tb = (modelUsage[kb]?['lastUsedAt'] as num?)?.toInt() ?? 0;
+      if (ta != tb) return tb.compareTo(ta);
+      return a.key.compareTo(b.key);
+    });
+    return indexed.map((e) => e.value).toList();
+  }
+
+  List<Map<String, dynamic>>? getCachedHostProviders(String hostId) =>
+      _hostProvidersCache[hostId];
+
+  Future<List<Map<String, dynamic>>> fetchHostProviders(
+    String hostId, {
+    bool force = false,
+  }) async {
+    if (!force && _hostProvidersCache.containsKey(hostId)) {
+      return _hostProvidersCache[hostId]!;
+    }
+    final res = await request(
+      hostId,
+      'providers.list',
+      {'force': force},
+      timeout: const Duration(seconds: 12),
+    );
+    final list = ((res['providers'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    if (list.isNotEmpty) _hostProvidersCache[hostId] = list;
+    return list;
+  }
+
   Future<Map<String, dynamic>> sendMessage(
     String hostId,
     String threadId,
     String text, {
     List<PendingAttachment> attachments = const [],
+    String? provider,
     String? model,
     String? effort,
   }) async {
@@ -1225,8 +1363,10 @@ class CodexClient extends ChangeNotifier {
         'messageId': messageId,
         if (attachments.isNotEmpty)
           'attachments': _encodeAttachments(attachments),
+        if (provider != null && provider.isNotEmpty) 'provider': provider,
         if (model != null && model.isNotEmpty) 'model': model,
         if (effort != null && effort.isNotEmpty) 'effort': effort,
+        if (effort != null && effort.isNotEmpty) 'reasoningEffort': effort,
       },
       timeout: const Duration(seconds: 40),
     );

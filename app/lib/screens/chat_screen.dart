@@ -60,6 +60,7 @@ class _ChatScreenState extends State<ChatScreen> {
   String _title = '';
   String? _error;
   bool _showScrollDown = false;
+  String _selectedProvider = 'codex';
   String? _selectedModel; // null = host default
   String? _selectedEffort; // null = host default
 
@@ -552,6 +553,8 @@ class _ChatScreenState extends State<ChatScreen> {
                       })
                   .toList(),
             );
+      unawaited(widget.client
+          .recordModelUsage(_selectedProvider, _selectedModel, _selectedEffort));
       if (_isDraft) {
         final res = _isChatGptDraft
             ? await widget.client.startChatGptThread(
@@ -593,6 +596,7 @@ class _ChatScreenState extends State<ChatScreen> {
           _threadId,
           finalText,
           attachments: atts,
+          provider: _selectedProvider,
           model: _selectedModel,
           effort: _selectedEffort,
         );
@@ -2192,9 +2196,9 @@ class _ChatScreenState extends State<ChatScreen> {
   void _openModelEffortSheet() {
     _unfocus();
     HapticFeedback.lightImpact();
-    List<Map<String, dynamic>> liveModels =
-        widget.client.getCachedHostModels(_activeHostId) ?? [];
-    bool loadingModels = liveModels.isEmpty;
+    List<Map<String, dynamic>> providers =
+        widget.client.getCachedHostProviders(_activeHostId) ?? [];
+    bool loadingProviders = providers.isEmpty;
 
     String effortLabel(String e) {
       switch (e) {
@@ -2219,7 +2223,8 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     }
 
-    bool showModelList = false;
+    bool showModelList = true;
+    String activeTab = _selectedProvider; // 'favorites' | 'codex' | 'antigravity'
     String modelQuery = '';
 
     showModalBottomSheet(
@@ -2231,18 +2236,31 @@ class _ChatScreenState extends State<ChatScreen> {
       ),
       builder: (_) => StatefulBuilder(
         builder: (ctx, setModalState) {
-          if (loadingModels) {
-            loadingModels = false;
+          if (loadingProviders) {
+            loadingProviders = false;
             widget.client
-                .fetchHostModels(_activeHostId)
+                .fetchHostProviders(_activeHostId)
                 .then((fetched) {
               if (ctx.mounted) {
-                setModalState(() => liveModels = fetched);
+                setModalState(() => providers = fetched);
               }
             }).catchError((_) {});
           }
 
-          final currentModelObj = liveModels
+          Map<String, dynamic>? findProvider(String id) =>
+              providers.where((p) => p['id']?.toString() == id).firstOrNull;
+
+          List<Map<String, dynamic>> modelsForProvider(String pid) {
+            final p = findProvider(pid);
+            final raw = ((p?['models'] as List?) ?? const [])
+                .whereType<Map>()
+                .map((e) => {...Map<String, dynamic>.from(e), '_provider': pid})
+                .toList();
+            return widget.client.sortModelsByUsage(pid, raw);
+          }
+
+          final currentProvModels = modelsForProvider(_selectedProvider);
+          final currentModelObj = currentProvModels
               .where((m) => m['slug']?.toString() == _selectedModel)
               .firstOrNull;
           final supportedEfforts = currentModelObj != null
@@ -2256,14 +2274,102 @@ class _ChatScreenState extends State<ChatScreen> {
           final currentEffortText = _selectedEffort == null
               ? '默认'
               : effortLabel(_selectedEffort!);
+          final provBadge = _selectedProvider == 'antigravity'
+              ? 'Antigravity'
+              : 'Codex';
           final currentModelDisplay = currentModelObj != null
-              ? (currentModelObj['name'] ?? _selectedModel).toString()
-              : (_selectedModel ?? '默认模型 (${widget.client.hostShortLabel(widget.thread.hostId)})');
+              ? '$provBadge · ${(currentModelObj['name'] ?? _selectedModel)}'
+              : (_selectedModel != null
+                  ? '$provBadge · $_selectedModel'
+                  : '$provBadge · 默认模型 (${widget.client.hostShortLabel(_activeHostId)})');
+
+          // Build display list based on activeTab ('favorites' | 'codex' | 'antigravity')
+          List<Map<String, dynamic>> displayModels;
+          if (activeTab == 'favorites') {
+            final all = <Map<String, dynamic>>[];
+            for (final p in providers) {
+              final pid = p['id']?.toString() ?? 'codex';
+              for (final m in modelsForProvider(pid)) {
+                final cnt = widget.client
+                    .getModelUsageCount(pid, m['slug']?.toString() ?? '');
+                if (cnt > 0) all.add(m);
+              }
+            }
+            all.sort((a, b) {
+              final ca = widget.client.getModelUsageCount(
+                  a['_provider'].toString(), a['slug'].toString());
+              final cb = widget.client.getModelUsageCount(
+                  b['_provider'].toString(), b['slug'].toString());
+              return cb.compareTo(ca);
+            });
+            displayModels = all;
+          } else {
+            displayModels = modelsForProvider(activeTab);
+          }
+
+          if (modelQuery.isNotEmpty) {
+            displayModels = displayModels.where((m) {
+              final slug = m['slug'].toString().toLowerCase();
+              final name = (m['name'] ?? slug).toString().toLowerCase();
+              return slug.contains(modelQuery) || name.contains(modelQuery);
+            }).toList();
+          }
+
+          final activeProvObj =
+              activeTab == 'favorites' ? null : findProvider(activeTab);
+          final activeProvNeedsLogin = activeProvObj != null &&
+              activeProvObj['loggedIn'] == false;
+
+          Widget providerTabChip(String id, String label, IconData icon,
+              {Color? accent}) {
+            final sel = activeTab == id;
+            return GestureDetector(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setModalState(() => activeTab = id);
+              },
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                decoration: BoxDecoration(
+                  color: sel
+                      ? (accent ?? const Color(0xFF0A84FF)).withAlpha(46)
+                      : const Color(0xFF141417),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: sel
+                        ? (accent ?? const Color(0xFF38BDF8))
+                        : const Color(0xFF2C2C30),
+                    width: 0.9,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon,
+                        size: 14,
+                        color: sel
+                            ? (accent ?? const Color(0xFF7DD3FC))
+                            : const Color(0xFF8E8E93)),
+                    const SizedBox(width: 5),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        color: sel ? Colors.white : const Color(0xFFA1A1AA),
+                        fontSize: 12.5,
+                        fontWeight: sel ? FontWeight.w600 : FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
 
           return SafeArea(
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxHeight: MediaQuery.of(ctx).size.height * 0.78,
+                maxHeight: MediaQuery.of(ctx).size.height * 0.82,
               ),
               child: SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
@@ -2302,12 +2408,16 @@ class _ChatScreenState extends State<ChatScreen> {
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Text(
-                                      currentModelDisplay,
-                                      style: const TextStyle(
-                                        color: Color(0xFFA1A1AA),
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w500,
+                                    Flexible(
+                                      child: Text(
+                                        currentModelDisplay,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Color(0xFFA1A1AA),
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w500,
+                                        ),
                                       ),
                                     ),
                                     const SizedBox(width: 2),
@@ -2328,10 +2438,11 @@ class _ChatScreenState extends State<ChatScreen> {
                           onTap: () {
                             HapticFeedback.selectionClick();
                             setState(() {
+                              _selectedProvider = 'codex';
                               _selectedModel = null;
                               _selectedEffort = null;
                             });
-                            setModalState(() {});
+                            setModalState(() => activeTab = 'codex');
                           },
                           child: const Padding(
                             padding: EdgeInsets.all(4),
@@ -2341,7 +2452,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 18),
                     // Thick pill-shaped discrete blue slider
                     SliderTheme(
                       data: SliderTheme.of(ctx).copyWith(
@@ -2381,9 +2492,48 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                     ),
                     if (showModelList) ...[
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 14),
                       const Divider(color: Color(0xFF2C2C30), height: 1),
                       const SizedBox(height: 12),
+                      // T3-style Provider Tabs: ★ 常用 | Codex | Antigravity
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            providerTabChip('favorites', '常用',
+                                Icons.star_rounded,
+                                accent: const Color(0xFFFBBF24)),
+                            const SizedBox(width: 8),
+                            providerTabChip(
+                                'codex', 'Codex', Icons.terminal_rounded,
+                                accent: const Color(0xFF34D399)),
+                            const SizedBox(width: 8),
+                            providerTabChip('antigravity', 'Antigravity',
+                                Icons.auto_awesome_rounded,
+                                accent: const Color(0xFF60A5FA)),
+                          ],
+                        ),
+                      ),
+                      if (activeProvNeedsLogin) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF3F2A0D),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            '当前主机 (${widget.client.hostShortLabel(_activeHostId)}) Antigravity CLI 尚未登录，请在主机终端运行 agy 完成登录',
+                            style: const TextStyle(
+                              color: Color(0xFFFBBF24),
+                              fontSize: 11.5,
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 10),
                       TextField(
                         onChanged: (v) =>
                             setModalState(() => modelQuery = v.trim().toLowerCase()),
@@ -2393,7 +2543,7 @@ class _ChatScreenState extends State<ChatScreen> {
                           prefixIcon: const Icon(Icons.search_rounded,
                               color: Color(0xFF71717A), size: 18),
                           hintText:
-                              '搜索模型 · ${widget.client.hostShortLabel(widget.thread.hostId)}',
+                              '搜索模型 · ${widget.client.hostShortLabel(_activeHostId)}',
                           hintStyle: const TextStyle(
                               color: Color(0xFF71717A), fontSize: 13.5),
                           filled: true,
@@ -2408,55 +2558,106 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                       const SizedBox(height: 8),
                       ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 280),
+                        constraints: const BoxConstraints(maxHeight: 270),
                         child: ListView(
                           shrinkWrap: true,
                           children: [
-                            ListTile(
-                              dense: true,
-                              contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 8, vertical: 0),
-                              title: const Text(
-                                '默认（跟随主机）',
-                                style: TextStyle(
-                                    color: Colors.white, fontSize: 14.5),
+                            if (activeTab == 'codex' && modelQuery.isEmpty)
+                              ListTile(
+                                dense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 0),
+                                title: const Text(
+                                  '默认（跟随主机）',
+                                  style: TextStyle(
+                                      color: Colors.white, fontSize: 14.5),
+                                ),
+                                trailing: _selectedProvider == 'codex' &&
+                                        _selectedModel == null
+                                    ? const Icon(Icons.check_rounded,
+                                        color: Color(0xFF38BDF8), size: 18)
+                                    : null,
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  setState(() {
+                                    _selectedProvider = 'codex';
+                                    _selectedModel = null;
+                                  });
+                                  setModalState(() {});
+                                },
                               ),
-                              trailing: _selectedModel == null
-                                  ? const Icon(Icons.check_rounded,
-                                      color: Color(0xFF38BDF8), size: 18)
-                                  : null,
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                setState(() => _selectedModel = null);
-                                setModalState(() => showModelList = false);
-                              },
-                            ),
-                            ...liveModels.where((m) {
-                              if (modelQuery.isEmpty) return true;
-                              final slug = m['slug'].toString().toLowerCase();
-                              final name =
-                                  (m['name'] ?? slug).toString().toLowerCase();
-                              return slug.contains(modelQuery) ||
-                                  name.contains(modelQuery);
-                            }).map((m) {
+                            if (displayModels.isEmpty)
+                              Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 24),
+                                child: Center(
+                                  child: Text(
+                                    activeTab == 'favorites'
+                                        ? '发送几次消息后，常用模型会自动排在这里'
+                                        : '没有匹配的模型',
+                                    style: const TextStyle(
+                                        color: Color(0xFF71717A), fontSize: 13),
+                                  ),
+                                ),
+                              ),
+                            ...displayModels.map((m) {
+                              final pid =
+                                  (m['_provider'] ?? activeTab).toString();
                               final slug = m['slug'].toString();
                               final name = (m['name'] ?? slug).toString();
-                              final selected = _selectedModel == slug;
+                              final mEfforts = ((m['efforts'] as List?) ?? const [])
+                                  .map((e) => e.toString())
+                                  .toList();
+                              final count =
+                                  widget.client.getModelUsageCount(pid, slug);
+                              final prefEffort =
+                                  widget.client.getPreferredEffort(pid, slug);
+                              final selected = _selectedProvider == pid &&
+                                  _selectedModel == slug;
                               return ListTile(
                                 dense: true,
                                 contentPadding: const EdgeInsets.symmetric(
                                     horizontal: 8, vertical: 0),
-                                title: Text(
-                                  name,
-                                  style: TextStyle(
-                                    color: selected
-                                        ? Colors.white
-                                        : const Color(0xFFD4D4D8),
-                                    fontSize: 14.5,
-                                    fontWeight: selected
-                                        ? FontWeight.w600
-                                        : FontWeight.normal,
-                                  ),
+                                title: Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: selected
+                                              ? Colors.white
+                                              : const Color(0xFFD4D4D8),
+                                          fontSize: 14.5,
+                                          fontWeight: selected
+                                              ? FontWeight.w600
+                                              : FontWeight.normal,
+                                        ),
+                                      ),
+                                    ),
+                                    if (count > 0) ...[
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 6, vertical: 1.5),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF26262B),
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          prefEffort != null
+                                              ? '常用 ${effortLabel(prefEffort)}'
+                                              : '×$count',
+                                          style: const TextStyle(
+                                            color: Color(0xFF9CA3AF),
+                                            fontSize: 10.5,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
                                 ),
                                 trailing: selected
                                     ? const Icon(Icons.check_rounded,
@@ -2464,8 +2665,19 @@ class _ChatScreenState extends State<ChatScreen> {
                                     : null,
                                 onTap: () {
                                   HapticFeedback.selectionClick();
-                                  setState(() => _selectedModel = slug);
-                                  setModalState(() => showModelList = false);
+                                  setState(() {
+                                    _selectedProvider = pid;
+                                    _selectedModel = slug;
+                                    // Auto-apply this model's most-used reasoning effort!
+                                    if (prefEffort != null &&
+                                        mEfforts.contains(prefEffort)) {
+                                      _selectedEffort = prefEffort;
+                                    } else if (_selectedEffort != null &&
+                                        !mEfforts.contains(_selectedEffort)) {
+                                      _selectedEffort = null;
+                                    }
+                                  });
+                                  setModalState(() {});
                                 },
                               );
                             }),

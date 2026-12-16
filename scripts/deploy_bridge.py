@@ -37,7 +37,15 @@ def ssh_ps(cmd: str, timeout: int = 30) -> str:
 def build_zip() -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for fname in ["index.mjs", "rpc.mjs", "presentation.mjs", "chatgpt.mjs", "package.json"]:
+        for fname in [
+            "index.mjs",
+            "rpc.mjs",
+            "presentation.mjs",
+            "chatgpt.mjs",
+            "package.json",
+            "providers/handoff.mjs",
+            "providers/antigravity.mjs",
+        ]:
             zf.write(ROOT / "bridge" / fname, fname)
         tray_file = ROOT / "tray" / "CodexBridgeTray.ps1"
         if tray_file.exists():
