@@ -69,6 +69,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void _openThread(CodexThread thread) {
     HapticFeedback.selectionClick();
     widget.client.markThreadRead(thread);
+    widget.client.recordProjectUsage(thread.hostId, thread.projectId);
     if (MediaQuery.of(context).size.width >= 860) {
       setState(() => _desktopSelectedThread = thread);
       return;
@@ -94,6 +95,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void _openNewThreadForProject(HostProjectRef ref, {String? initialAction}) {
     FocusManager.instance.primaryFocus?.unfocus();
     HapticFeedback.lightImpact();
+    widget.client.recordProjectUsage(ref.hostId, ref.project.id);
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final draft = CodexThread(
       id: '',
@@ -339,6 +341,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         } else {
                           _newThreadHostId = ref.hostId;
                           _newThreadProjectPath = p.path;
+                          widget.client.recordProjectUsage(ref.hostId, p.id);
                         }
                       });
                       Navigator.pop(ctx);

@@ -395,5 +395,26 @@ void main() {
       expect(mdText.contains('[Input value unavailable]'), false);
       expect(mdText.contains('交互输入项'), true);
     });
+
+    test('allHostProjects ranks pinned first, then most frequently/recently visited projects', () async {
+      final client = CodexClient();
+      client.hosts['h1'] = CodexHost(
+        id: 'h1',
+        name: '168',
+        online: true,
+        projects: const [
+          CodexProject(id: 'p1', name: 'Alpha', path: '/a', order: 0),
+          CodexProject(id: 'p2', name: 'Beta', path: '/b', order: 1),
+          CodexProject(id: 'p3', name: 'Gamma', path: '/c', order: 2),
+        ],
+        threads: const {},
+      );
+      await client.recordProjectUsage('h1', 'p3');
+      await client.recordProjectUsage('h1', 'p3');
+      await client.recordProjectUsage('h1', 'p2');
+      final ordered = client.allHostProjects.map((e) => e.project.id).toList();
+      expect(ordered, ['p3', 'p2', 'p1']);
+      client.dispose();
+    });
   });
 }

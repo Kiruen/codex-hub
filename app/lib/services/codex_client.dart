@@ -72,6 +72,7 @@ class HostProjectRef {
 
 class CodexClient extends ChangeNotifier {
   static const _kDirectUrls = 'codex_direct_urls_v2';
+  static const _kProjectUsage = 'codex_project_usage_v1';
   static const _kRelayUrl = 'codex_relay_url';
   static const _kToken = 'codex_token';
   static const _kMode = 'codex_mode';
@@ -112,6 +113,7 @@ class CodexClient extends ChangeNotifier {
   final Map<String, Map<String, dynamic>> _hostQuotaCache = {};
   final Map<String, Map<String, dynamic>> modelUsage = {};
   final Map<String, Map<String, dynamic>> mentionUsage = {};
+  final Map<String, Map<String, dynamic>> projectUsage = {};
 
   int _reqSerial = 0;
   int _gen = 0;
@@ -303,6 +305,49 @@ class CodexClient extends ChangeNotifier {
 
   List<CodexHost> get hostList => hosts.values.toList();
 
+  Future<void> recordProjectUsage(String hostId, String? projectId) async {
+    if (hostId.isEmpty || projectId == null || projectId.isEmpty) return;
+    final key = '$hostId::$projectId';
+    final cur = projectUsage[key] ?? <String, dynamic>{};
+    final count = ((cur['count'] as num?)?.toInt() ?? 0) + 1;
+    projectUsage[key] = {
+      'count': count,
+      'lastUsedAt': DateTime.now().millisecondsSinceEpoch,
+    };
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kProjectUsage, jsonEncode(projectUsage));
+    } catch (_) {}
+  }
+
+  int _latestThreadTsForProject(String hostId, String projectId) {
+    final h = hosts[hostId];
+    if (h == null) return 0;
+    int latest = 0;
+    for (final t in h.threads.values) {
+      if (t.projectId == projectId && t.updatedAt > latest) {
+        latest = t.updatedAt;
+      }
+    }
+    return latest;
+  }
+
+  double projectUsageScore(String hostId, String projectId) {
+    final entry = projectUsage['$hostId::$projectId'];
+    if (entry == null) return 0;
+    final count = (entry['count'] as num?)?.toDouble() ?? 0;
+    final lastUsedMs = (entry['lastUsedAt'] as num?)?.toInt() ?? 0;
+    final ageHours = lastUsedMs > 0
+        ? (DateTime.now().millisecondsSinceEpoch - lastUsedMs) / 3600000.0
+        : 9999.0;
+    // Strong recency boost so recently accessed + frequently used projects float to top
+    final recencyBonus = ageHours <= 24
+        ? 40.0
+        : (ageHours <= 168 ? 18.0 : (ageHours <= 720 ? 6.0 : 0.0));
+    return count * 10.0 + recencyBonus;
+  }
+
   List<HostProjectRef> get allHostProjects {
     final list = <HostProjectRef>[];
     for (final h in hosts.values) {
@@ -314,6 +359,12 @@ class CodexClient extends ChangeNotifier {
       final pa = getProjectMeta(a.hostId, a.project.id).pinned ?? a.project.pinned;
       final pb = getProjectMeta(b.hostId, b.project.id).pinned ?? b.project.pinned;
       if (pa != pb) return pb ? 1 : -1;
+      final sa = projectUsageScore(a.hostId, a.project.id);
+      final sb = projectUsageScore(b.hostId, b.project.id);
+      if (sa != sb) return sb.compareTo(sa);
+      final ta = _latestThreadTsForProject(a.hostId, a.project.id);
+      final tb = _latestThreadTsForProject(b.hostId, b.project.id);
+      if (ta != tb) return tb.compareTo(ta);
       return a.project.order.compareTo(b.project.order);
     });
     return list;
@@ -625,6 +676,19 @@ class CodexClient extends ChangeNotifier {
         for (final entry in decoded.entries) {
           if (entry.value is Map) {
             mentionUsage[entry.key.toString()] =
+                Map<String, dynamic>.from(entry.value as Map);
+          }
+        }
+      } catch (_) {}
+    }
+    final projUsageRaw = prefs.getString(_kProjectUsage);
+    if (projUsageRaw != null && projUsageRaw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(projUsageRaw) as Map;
+        projectUsage.clear();
+        for (final entry in decoded.entries) {
+          if (entry.value is Map) {
+            projectUsage[entry.key.toString()] =
                 Map<String, dynamic>.from(entry.value as Map);
           }
         }
