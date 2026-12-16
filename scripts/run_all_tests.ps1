@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
 Write-Host "=== [1/4] Bridge Unit & Live Integration Tests (node --test) ===" -ForegroundColor Cyan
-node --test "$root\bridge\test\bridge.test.mjs"
+node --test "$root\bridge\test\bridge.test.mjs" "$root\bridge\test\integration.test.mjs"
 
 Write-Host "`n=== [2/4] Relay Unit Tests (python unittest) ===" -ForegroundColor Cyan
 python -m unittest "$root\relay\test_relay.py" -v

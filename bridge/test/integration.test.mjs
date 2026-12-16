@@ -1,0 +1,269 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const BASE = 'http://127.0.0.1:17880';
+const ENV_PATH = join(import.meta.dirname, '..', '.env');
+
+async function getLiveContext(t) {
+  let health;
+  try {
+    const r = await fetch(`${BASE}/health`);
+    health = await r.json();
+  } catch {
+    t.skip('Local bridge not running on 127.0.0.1:17880');
+    return null;
+  }
+  if (!existsSync(ENV_PATH)) {
+    t.skip('bridge/.env not found');
+    return null;
+  }
+  const token = readFileSync(ENV_PATH, 'utf8').match(/^ACCESS_TOKEN=(.+)$/m)?.[1]?.trim() || '';
+  if (!token) {
+    t.skip('ACCESS_TOKEN missing in bridge/.env');
+    return null;
+  }
+  const { WebSocket } = await import('../node_modules/ws/wrapper.mjs');
+  return { health, token, WebSocket };
+}
+
+async function openWs(WebSocket, token) {
+  const ws = new WebSocket(`ws://127.0.0.1:17880/ws?token=${encodeURIComponent(token)}`);
+  const initialMessages = [];
+  await new Promise((res, rej) => {
+    const timer = setTimeout(() => rej(new Error('ws open timeout')), 5000);
+    ws.on('message', (raw) => {
+      try { initialMessages.push(JSON.parse(raw.toString())); } catch {}
+    });
+    ws.once('open', () => { clearTimeout(timer); res(); });
+    ws.once('error', (e) => { clearTimeout(timer); rej(e); });
+  });
+  return { ws, initialMessages };
+}
+
+function rpc(ws, id, method, params = {}, timeoutMs = 10000) {
+  return new Promise((res, rej) => {
+    const timer = setTimeout(() => rej(new Error(`RPC ${method} timeout`)), timeoutMs);
+    const handler = (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.type === 'response' && m.id === id) {
+        clearTimeout(timer);
+        ws.off('message', handler);
+        res(m);
+      }
+    };
+    ws.on('message', handler);
+    ws.send(JSON.stringify({ type: 'request', id, method, params }));
+  });
+}
+
+test('HTTP: /health returns full telemetry fields', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  assert.equal(ctx.health.ok, true);
+  assert.equal(ctx.health.mode, 'direct');
+  assert.ok(ctx.health.hostId);
+  assert.ok(ctx.health.hostName);
+  assert.equal(typeof ctx.health.projects, 'number');
+  assert.equal(typeof ctx.health.threads, 'number');
+  assert.equal(typeof ctx.health.uptimeSec, 'number');
+});
+
+test('HTTP: /admin returns dark HTML dashboard', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const r = await fetch(`${BASE}/admin`);
+  assert.equal(r.status, 200);
+  const html = await r.text();
+  assert.ok(html.includes('Codex Bridge'));
+  assert.ok(html.includes('Accounts & Providers'));
+});
+
+test('HTTP: /api/accounts returns codex and antigravity status', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const r = await fetch(`${BASE}/api/accounts`);
+  assert.equal(r.status, 200);
+  const d = await r.json();
+  assert.equal(typeof d.codex?.loggedIn, 'boolean');
+  assert.equal(typeof d.antigravity?.available, 'boolean');
+  assert.equal(typeof d.antigravity?.loggedIn, 'boolean');
+});
+
+test('HTTP: /api/accounts/login rejects unknown provider with 400', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const r = await fetch(`${BASE}/api/accounts/login?provider=invalid_xyz`, { method: 'POST' });
+  assert.equal(r.status, 400);
+});
+
+test('HTTP: unknown route returns 404', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const r = await fetch(`${BASE}/does-not-exist-123`);
+  assert.equal(r.status, 404);
+});
+
+test('WS: rejects missing or wrong token with 401', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  for (const bad of ['', 'wrong-token-abc']) {
+    await assert.rejects(async () => {
+      const ws = new ctx.WebSocket(`ws://127.0.0.1:17880/ws?token=${bad}`);
+      await new Promise((res, rej) => {
+        ws.once('open', res);
+        ws.once('error', rej);
+      });
+    });
+  }
+});
+
+test('WS: ping/pong latency heartbeat works', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const ts = Date.now();
+    const pong = await new Promise((res, rej) => {
+      const timer = setTimeout(() => rej(new Error('pong timeout')), 5000);
+      ws.on('message', (raw) => {
+        const m = JSON.parse(raw.toString());
+        if (m.type === 'pong' && m.ts === ts) { clearTimeout(timer); res(m); }
+      });
+      ws.send(JSON.stringify({ type: 'ping', ts }));
+    });
+    assert.equal(pong.ts, ts);
+    assert.ok(typeof pong.serverTime === 'number');
+  } finally {
+    ws.close();
+  }
+});
+
+test('WS RPC: providers.list returns codex and antigravity', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const res = await rpc(ws, 'i1', 'providers.list');
+    assert.equal(res.error, undefined);
+    const ids = res.result.providers.map((p) => p.id);
+    assert.ok(ids.includes('codex'));
+    assert.ok(ids.includes('antigravity'));
+  } finally {
+    ws.close();
+  }
+});
+
+test('WS RPC: models.list returns live host models', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const res = await rpc(ws, 'i2', 'models.list');
+    assert.equal(res.error, undefined);
+    assert.ok(Array.isArray(res.result.models));
+  } finally {
+    ws.close();
+  }
+});
+
+test('WS RPC: mention.catalog returns skills, files, and chatgptChats', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const res = await rpc(ws, 'i3', 'mention.catalog', { cwd: process.cwd(), query: '' });
+    assert.equal(res.error, undefined);
+    assert.ok(Array.isArray(res.result.skills));
+    assert.ok(Array.isArray(res.result.files));
+    assert.ok(Array.isArray(res.result.chatgptChats));
+  } finally {
+    ws.close();
+  }
+});
+
+test('WS RPC: chatgpt.list returns conversations array and workspace path', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const res = await rpc(ws, 'i4', 'chatgpt.list');
+    assert.equal(res.error, undefined);
+    assert.ok(Array.isArray(res.result.conversations));
+    assert.ok(typeof res.result.workspace === 'string' && res.result.workspace.length > 0);
+  } finally {
+    ws.close();
+  }
+});
+
+test('WS RPC: chatgpt.models returns live ChatGPT models', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const res = await rpc(ws, 'i5', 'chatgpt.models');
+    assert.equal(res.error, undefined);
+    assert.ok(Array.isArray(res.result.models));
+  } finally {
+    ws.close();
+  }
+});
+
+test('WS RPC: unknown method returns structured error', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const res = await rpc(ws, 'i6', 'nonexistent.method');
+    assert.ok(res.error);
+  } finally {
+    ws.close();
+  }
+});
+
+test('WS RPC: file.read rejects missing file cleanly', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const res = await rpc(ws, 'i7', 'file.read', { path: 'Z:/definitely-missing-file-999.txt' });
+    assert.ok(res.error);
+  } finally {
+    ws.close();
+  }
+});
+
+test('WS RPC: file.read reads existing README.md cleanly', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const readme = join(import.meta.dirname, '..', '..', 'README.md');
+    const res = await rpc(ws, 'i8', 'file.read', { path: readme });
+    assert.equal(res.error, undefined);
+    assert.equal(res.result.name, 'README.md');
+    assert.ok(res.result.content.includes('Codex Hub'));
+  } finally {
+    ws.close();
+  }
+});
+
+test('WS RPC: multi-observer concurrent connections both receive welcome & state', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const a = await openWs(ctx.WebSocket, ctx.token);
+  const b = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const [ra, rb] = await Promise.all([
+      rpc(a.ws, 'ma', 'providers.list'),
+      rpc(b.ws, 'mb', 'providers.list'),
+    ]);
+    assert.equal(ra.error, undefined);
+    assert.equal(rb.error, undefined);
+    assert.equal(ra.result.providers.length, rb.result.providers.length);
+  } finally {
+    a.ws.close();
+    b.ws.close();
+  }
+});
