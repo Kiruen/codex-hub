@@ -1310,6 +1310,18 @@ class CodexClient extends ChangeNotifier {
     return list;
   }
 
+  Future<Map<String, dynamic>> readChatGptConversation(
+    String hostId,
+    String conversationId,
+  ) async {
+    return request(
+      hostId,
+      'chatgpt.read',
+      {'conversationId': conversationId},
+      timeout: const Duration(seconds: 15),
+    );
+  }
+
   Future<void> respondPrompt(
       String hostId, String promptId, Map<String, dynamic> result) async {
     await request(hostId, 'thread.respondPrompt', {

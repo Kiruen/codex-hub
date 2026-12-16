@@ -1396,7 +1396,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
             ],
           ),
-          ...sections.expand((s) => s.threads).map(_buildThreadTile),
+          ...sections.expand((s) => s.threads).map(_buildThreadRow),
           if (_loadingChatGpt && filteredCloud.isEmpty)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 40),
@@ -1418,9 +1418,7 @@ class _HomeScreenState extends State<HomeScreen> {
               final title = conv['title']?.toString() ?? '未命名 ChatGPT 对话';
               final hid = conv['hostId']?.toString() ?? '';
               final ts = (conv['updatedAt'] as num?)?.toInt() ?? 0;
-              final timeStr = ts > 0
-                  ? _formatTime(DateTime.fromMillisecondsSinceEpoch(ts * 1000))
-                  : '';
+              final timeStr = ts > 0 ? _formatTime(ts) : '';
               return InkWell(
                 borderRadius: BorderRadius.circular(12),
                 onTap: () => _openCloudChatGptReader(conv),
