@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { hostname, homedir } from 'node:os';
-import { basename, join, relative } from 'node:path';
+import { basename, extname, join, relative } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AppServer, RpcError } from './rpc.mjs';
 import { boundDelta, guessMime, toMobileItem, visibleItemTypes } from './presentation.mjs';
@@ -694,6 +694,82 @@ const SKIP_DIRS = new Set([
 
 let cachedSkills = [];
 let cachedSkillsAt = 0;
+let cachedChatGpt = [];
+let cachedChatGptAt = 0;
+
+function readChatGptToken() {
+  try {
+    const authPath = join(codexHome, 'auth.json');
+    if (!existsSync(authPath)) return '';
+    const auth = JSON.parse(readFileSync(authPath, 'utf8'));
+    return String(auth?.tokens?.access_token || auth?.access_token || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+async function listChatGptConversations(force = false) {
+  if (!force && Date.now() - cachedChatGptAt < 30_000 && cachedChatGpt.length) return cachedChatGpt;
+  const token = readChatGptToken();
+  if (!token) return [];
+  try {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 6000);
+    const resp = await fetch('https://chatgpt.com/backend-api/conversations?offset=0&limit=50', {
+      headers: { Authorization: `Bearer ${token}`, 'User-Agent': 'CodexDesktop/1.0' },
+      signal: ac.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return cachedChatGpt;
+    const data = await resp.json();
+    const items = Array.isArray(data?.items) ? data.items : [];
+    cachedChatGpt = items
+      .filter((x) => x && x.id)
+      .map((x) => ({
+        id: String(x.id),
+        title: String(x.title || '未命名 ChatGPT 对话').replace(/\s+/g, ' ').trim(),
+        updatedAt: x.update_time ? Math.floor(new Date(x.update_time).getTime() / 1000) : 0,
+      }));
+    cachedChatGptAt = Date.now();
+    return cachedChatGpt;
+  } catch {
+    return cachedChatGpt;
+  }
+}
+
+async function readChatGptConversation(convId) {
+  const token = readChatGptToken();
+  if (!token) throw new Error('当前主机未登录 ChatGPT 账号');
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 10000);
+  const resp = await fetch(`https://chatgpt.com/backend-api/conversation/${encodeURIComponent(convId)}`, {
+    headers: { Authorization: `Bearer ${token}`, 'User-Agent': 'CodexDesktop/1.0' },
+    signal: ac.signal,
+  });
+  clearTimeout(timer);
+  if (!resp.ok) throw new Error(`拉取 ChatGPT 对话失败 (HTTP ${resp.status})`);
+  const data = await resp.json();
+  const mapping = data?.mapping || {};
+  const nodes = Object.values(mapping)
+    .filter((n) => n?.message?.content?.parts && ['user', 'assistant'].includes(n.message?.author?.role))
+    .sort((a, b) => (a.message.create_time || 0) - (b.message.create_time || 0));
+  const messages = nodes
+    .map((n) => ({
+      role: n.message.author.role,
+      text: n.message.content.parts
+        .map((p) => (typeof p === 'string' ? p : p?.text || ''))
+        .filter(Boolean)
+        .join('\n')
+        .trim(),
+    }))
+    .filter((m) => m.text.length > 0)
+    .slice(-10);
+  return {
+    id: convId,
+    title: String(data?.title || 'ChatGPT 对话').trim(),
+    messages,
+  };
+}
 
 function listSkills() {
   if (Date.now() - cachedSkillsAt < 30_000 && cachedSkills.length) return cachedSkills;
@@ -750,7 +826,15 @@ function listWorkspaceFiles(cwd, query = '', limit = 80) {
         const full = join(dir, e.name);
         const rel = relative(cwd, full).replace(/\\/g, '/');
         if (!q || e.name.toLowerCase().includes(q) || rel.toLowerCase().includes(q)) {
-          files.push({ name: e.name, relPath: rel, path: full });
+          let size = 0;
+          try { size = statSync(full).size; } catch {}
+          files.push({
+            name: e.name,
+            relPath: rel,
+            path: full,
+            ext: extname(e.name).replace(/^\./, '').toLowerCase(),
+            size,
+          });
         }
       }
     }
@@ -818,12 +902,21 @@ async function handleRequest(method, params, source, clientWs) {
   if (method === 'mention.catalog') {
     const cwd = String(params?.cwd || '').trim();
     const query = String(params?.query || '').trim();
+    const force = params?.forceRefresh === true;
     const q = query.toLowerCase();
+    if (force) cachedSkillsAt = 0;
     const skills = listSkills().filter(
       (s) => !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q),
     );
-    const files = listWorkspaceFiles(cwd, query, 80);
-    return { skills, files };
+    const files = listWorkspaceFiles(cwd, query, 100);
+    const allChatGpt = await listChatGptConversations(force);
+    const chatgptChats = allChatGpt.filter((c) => !q || c.title.toLowerCase().includes(q));
+    return { skills, files, chatgptChats };
+  }
+  if (method === 'chatgpt.read') {
+    const convId = String(params?.conversationId || '').trim();
+    if (!convId) throw new Error('缺少 ChatGPT 对话 ID');
+    return readChatGptConversation(convId);
   }
   if (method === 'file.read') {
     let rawPath = String(params?.path || '').trim();

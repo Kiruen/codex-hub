@@ -102,6 +102,7 @@ class CodexClient extends ChangeNotifier {
   final Set<ThreadEventHandler> _eventListeners = {};
   final Map<String, Uint8List?> _mediaCache = {};
   final Map<String, Future<Uint8List?>> _mediaInFlight = {};
+  final Map<String, Map<String, dynamic>> _mentionCatalogCache = {};
 
   int _reqSerial = 0;
   int _gen = 0;
@@ -1256,8 +1257,15 @@ class CodexClient extends ChangeNotifier {
     });
   }
 
+  Map<String, dynamic>? getCachedMentionCatalog(String hostId, String cwd) =>
+      _mentionCatalogCache['$hostId::$cwd'];
+
   Future<Map<String, dynamic>> fetchMentionCatalog(
-      String hostId, String cwd, {String query = ''}) async {
+    String hostId,
+    String cwd, {
+    String query = '',
+    bool forceRefresh = false,
+  }) async {
     if (demoMode) {
       return {
         'skills': [
@@ -1265,18 +1273,30 @@ class CodexClient extends ChangeNotifier {
           {'id': 'code-review', 'name': 'code-review', 'description': 'Automated diff review and security audit'},
         ],
         'files': [
-          {'name': 'codex_client.dart', 'relPath': 'app/lib/services/codex_client.dart', 'path': '/workspace/codex-hub/app/lib/services/codex_client.dart'},
-          {'name': 'chat_screen.dart', 'relPath': 'app/lib/screens/chat_screen.dart', 'path': '/workspace/codex-hub/app/lib/screens/chat_screen.dart'},
-          {'name': 'README.md', 'relPath': 'README.md', 'path': '/workspace/codex-hub/README.md'},
+          {'name': 'codex_client.dart', 'relPath': 'app/lib/services/codex_client.dart', 'path': '/workspace/codex-hub/app/lib/services/codex_client.dart', 'ext': 'dart', 'size': 28400},
+          {'name': 'chat_screen.dart', 'relPath': 'app/lib/screens/chat_screen.dart', 'path': '/workspace/codex-hub/app/lib/screens/chat_screen.dart', 'ext': 'dart', 'size': 42100},
+          {'name': 'README.md', 'relPath': 'README.md', 'path': '/workspace/codex-hub/README.md', 'ext': 'md', 'size': 3200},
+        ],
+        'chatgptChats': [
+          {'id': 'cg-1', 'title': 'Distributed WebSocket Design Notes', 'updatedAt': DateTime.now().millisecondsSinceEpoch ~/ 1000 - 1200},
+          {'id': 'cg-2', 'title': 'Flutter Performance Tuning Checklist', 'updatedAt': DateTime.now().millisecondsSinceEpoch ~/ 1000 - 86400},
         ],
       };
     }
-    return request(hostId, 'mention.catalog', {'cwd': cwd, 'query': query},
-        timeout: const Duration(seconds: 12));
+    final res = await request(
+      hostId,
+      'mention.catalog',
+      {'cwd': cwd, 'query': query, if (forceRefresh) 'forceRefresh': true},
+      timeout: const Duration(seconds: 12),
+    );
+    if (query.isEmpty) {
+      _mentionCatalogCache['$hostId::$cwd'] = res;
+    }
+    return res;
   }
 
-  /// Compiles @-mentioned threads (same-host OR cross-host!), files, skills, and projects
-  /// into a rich prompt block that Codex natively understands—even across different machines!
+  /// Compiles @-mentioned threads (same-host OR cross-host!), ChatGPT conversations,
+  /// files, skills, and projects into a rich prompt block that Codex natively understands.
   Future<String> compileMentionsPrompt({
     required String targetHostId,
     required String userText,
@@ -1301,11 +1321,24 @@ class CodexClient extends ChangeNotifier {
         fileRefs.add({'name': title, 'path': path});
       } else if (kind == 'project') {
         sections.add('## Referenced Project (${hostShortLabel(mHostId)}):\n- $title: $path');
+      } else if (kind == 'chatgpt') {
+        String digest = '(无法拉取 ChatGPT 对话内容)';
+        try {
+          final res = await request(mHostId, 'chatgpt.read', {'conversationId': id},
+              timeout: const Duration(seconds: 15));
+          final msgs = ((res['messages'] as List?) ?? const []).whereType<Map>().toList();
+          digest = msgs.map((it) {
+            final role = it['role'] == 'user' ? 'User' : 'ChatGPT';
+            final txt = (it['text'] ?? '').toString().trim();
+            final clipped = txt.length > 700 ? '${txt.substring(0, 700)}…' : txt;
+            return '[$role]: $clipped';
+          }).join('\n');
+        } catch (_) {}
+        sections.add('## Referenced ChatGPT Conversation ($title · via ${hostShortLabel(mHostId)}):\n$digest');
       } else if (kind == 'thread') {
         if (mHostId == targetHostId) {
           sameHostRefs.add({'hostId': 'local', 'threadId': id, 'title': title});
         } else {
-          // Cross-host reference! Pull recent turns from the remote host so target Codex has full context!
           String digest = '(无法拉取远端会话内容)';
           try {
             final res = await request(mHostId, 'thread.read', {'threadId': id},

@@ -3,12 +3,18 @@ import 'package:flutter/services.dart';
 import '../services/codex_client.dart';
 
 class MentionItem {
-  final String kind; // thread, file, skill, project
+  final String kind; // thread, chatgpt, file, skill, project
   final String hostId;
   final String id;
   final String title;
   final String subtitle;
   final String? path;
+  final String? badge;
+  final Color? badgeColor;
+  final String? trailingText;
+  final List<String> tags;
+  final int updatedAt;
+  final String? ext;
 
   const MentionItem({
     required this.kind,
@@ -17,6 +23,12 @@ class MentionItem {
     required this.title,
     required this.subtitle,
     this.path,
+    this.badge,
+    this.badgeColor,
+    this.trailingText,
+    this.tags = const [],
+    this.updatedAt = 0,
+    this.ext,
   });
 
   String get uniqueKey => '$kind::$hostId::$id';
@@ -44,16 +56,20 @@ class MentionPickerSheet extends StatefulWidget {
 
 class _MentionPickerSheetState extends State<MentionPickerSheet> {
   final TextEditingController _searchCtrl = TextEditingController();
-  String _tab = 'all'; // all, thread, file, skill, project
+  String _tab = 'all'; // all, thread, chatgpt, file, skill, project
+  String _subTab = 'all';
   String _query = '';
-  bool _loadingRemote = true;
+  bool _refreshing = false;
+
   List<MentionItem> _remoteFiles = [];
   List<MentionItem> _remoteSkills = [];
+  List<MentionItem> _remoteChatGpt = [];
 
   @override
   void initState() {
     super.initState();
-    _loadCatalog();
+    _hydrateFromCache();
+    _loadCatalog(forceRefresh: false);
   }
 
   @override
@@ -62,42 +78,211 @@ class _MentionPickerSheetState extends State<MentionPickerSheet> {
     super.dispose();
   }
 
-  Future<void> _loadCatalog() async {
+  void _hydrateFromCache() {
+    final c = widget.client;
+    final primary = c.getCachedMentionCatalog(widget.currentHostId, widget.currentCwd);
+    if (primary != null) {
+      _parseCatalogIntoState(widget.currentHostId, primary, isPrimaryHost: true);
+    }
+    for (final h in c.hostList) {
+      if (h.id == widget.currentHostId) continue;
+      final cached = c.getCachedMentionCatalog(h.id, '');
+      if (cached != null) {
+        _parseCatalogIntoState(h.id, cached, isPrimaryHost: false);
+      }
+    }
+  }
+
+  Future<void> _loadCatalog({bool forceRefresh = false}) async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    final c = widget.client;
     try {
-      final res = await widget.client.fetchMentionCatalog(
-        widget.currentHostId,
-        widget.currentCwd,
+      final futures = <Future<void>>[];
+      // Primary host: files + skills + ChatGPT chats
+      futures.add(
+        c
+            .fetchMentionCatalog(widget.currentHostId, widget.currentCwd,
+                forceRefresh: forceRefresh)
+            .then((res) {
+          if (mounted) {
+            setState(() => _parseCatalogIntoState(widget.currentHostId, res,
+                isPrimaryHost: true));
+          }
+        }).catchError((_) {}),
       );
-      if (!mounted) return;
-      final files = ((res['files'] as List?) ?? const [])
+      // Other online hosts: pull their ChatGPT chats too so all accounts are unified!
+      for (final h in c.hostList) {
+        if (!h.online || h.id == widget.currentHostId) continue;
+        futures.add(
+          c
+              .fetchMentionCatalog(h.id, '', forceRefresh: forceRefresh)
+              .then((res) {
+            if (mounted) {
+              setState(() =>
+                  _parseCatalogIntoState(h.id, res, isPrimaryHost: false));
+            }
+          }).catchError((_) {}),
+        );
+      }
+      await Future.wait(futures);
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
+  void _parseCatalogIntoState(
+    String hostId,
+    Map<String, dynamic> res, {
+    required bool isPrimaryHost,
+  }) {
+    final hostLabel = widget.client.hostShortLabel(hostId);
+    if (isPrimaryHost) {
+      _remoteFiles = ((res['files'] as List?) ?? const [])
           .whereType<Map>()
-          .map((e) => MentionItem(
-                kind: 'file',
-                hostId: widget.currentHostId,
-                id: (e['path'] ?? '').toString(),
-                title: (e['name'] ?? '').toString(),
-                subtitle: (e['relPath'] ?? '').toString(),
-                path: (e['path'] ?? '').toString(),
-              ))
+          .map((e) {
+            final ext = (e['ext'] ?? '').toString().toLowerCase();
+            final size = (e['size'] is num) ? (e['size'] as num).toInt() : 0;
+            return MentionItem(
+              kind: 'file',
+              hostId: hostId,
+              id: (e['path'] ?? '').toString(),
+              title: (e['name'] ?? '').toString(),
+              subtitle: (e['relPath'] ?? '').toString(),
+              path: (e['path'] ?? '').toString(),
+              badge: ext.isNotEmpty ? ext.toUpperCase() : 'FILE',
+              badgeColor: _extColor(ext),
+              trailingText: size > 0 ? _formatSize(size) : null,
+              ext: ext,
+            );
+          })
           .toList();
-      final skills = ((res['skills'] as List?) ?? const [])
+
+      _remoteSkills = ((res['skills'] as List?) ?? const [])
           .whereType<Map>()
           .map((e) => MentionItem(
                 kind: 'skill',
-                hostId: widget.currentHostId,
+                hostId: hostId,
                 id: (e['name'] ?? e['id'] ?? '').toString(),
                 title: (e['name'] ?? e['id'] ?? '').toString(),
                 subtitle: (e['description'] ?? 'Codex Skill').toString(),
                 path: e['path']?.toString(),
+                badge: 'Skill',
+                badgeColor: const Color(0xFFFBBF24),
               ))
           .toList();
-      setState(() {
-        _remoteFiles = files;
-        _remoteSkills = skills;
-        _loadingRemote = false;
-      });
-    } catch (_) {
-      if (mounted) setState(() => _loadingRemote = false);
+    }
+
+    final incomingGpt = ((res['chatgptChats'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) {
+          final ts =
+              (e['updatedAt'] is num) ? (e['updatedAt'] as num).toInt() : 0;
+          return MentionItem(
+            kind: 'chatgpt',
+            hostId: hostId,
+            id: (e['id'] ?? '').toString(),
+            title: (e['title'] ?? 'ChatGPT 对话').toString(),
+            subtitle: 'ChatGPT 云端对话 · 经由 $hostLabel',
+            badge: 'ChatGPT',
+            badgeColor: const Color(0xFF10B981),
+            trailingText: _formatRelTime(ts),
+            updatedAt: ts,
+          );
+        })
+        .toList();
+
+    if (incomingGpt.isNotEmpty) {
+      final merged = <String, MentionItem>{
+        for (final g in _remoteChatGpt) g.id: g,
+        for (final g in incomingGpt) g.id: g,
+      };
+      final list = merged.values.toList()
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      _remoteChatGpt = list;
+    }
+  }
+
+  static Color _extColor(String ext) {
+    switch (ext) {
+      case 'dart':
+        return const Color(0xFF38BDF8);
+      case 'py':
+        return const Color(0xFFFACC15);
+      case 'js':
+      case 'mjs':
+      case 'ts':
+      case 'tsx':
+        return const Color(0xFFF59E0B);
+      case 'md':
+      case 'txt':
+        return const Color(0xFFA5B4FC);
+      case 'kt':
+      case 'java':
+        return const Color(0xFFC084FC);
+      case 'json':
+      case 'yaml':
+      case 'yml':
+      case 'toml':
+        return const Color(0xFF34D399);
+      default:
+        return const Color(0xFF94A3B8);
+    }
+  }
+
+  static String _formatSize(int bytes) {
+    if (bytes < 1024) return '${bytes}B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)}KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)}MB';
+  }
+
+  static String _formatRelTime(int unixSec) {
+    if (unixSec <= 0) return '';
+    final ms = unixSec > 1000000000000 ? unixSec : unixSec * 1000;
+    final diff =
+        DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ms));
+    if (diff.inMinutes < 1) return '刚刚';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m';
+    if (diff.inHours < 24) return '${diff.inHours}h';
+    if (diff.inDays == 1) return '昨天';
+    if (diff.inDays < 30) return '${diff.inDays}d';
+    final dt = DateTime.fromMillisecondsSinceEpoch(ms);
+    return '${dt.month}/${dt.day}';
+  }
+
+  List<({String id, String label})> _secondaryTabs() {
+    final c = widget.client;
+    switch (_tab) {
+      case 'thread':
+        return [
+          (id: 'all', label: '全部主机'),
+          ...c.hostList.map((h) => (id: 'host:${h.id}', label: c.hostShortLabel(h.id))),
+          (id: 'active', label: '进行中'),
+          (id: 'pinned', label: '已置顶'),
+          (id: 'tagged', label: '有备注/标签'),
+        ];
+      case 'chatgpt':
+        return const [
+          (id: 'all', label: '全部'),
+          (id: 'today', label: '今天'),
+          (id: 'week', label: '过去 7 天'),
+          (id: 'earlier', label: '更早'),
+        ];
+      case 'file':
+        return const [
+          (id: 'all', label: '全部'),
+          (id: 'code', label: '代码'),
+          (id: 'doc', label: '文档'),
+          (id: 'config', label: '配置/脚本'),
+        ];
+      case 'project':
+        return [
+          (id: 'all', label: '全部主机'),
+          ...c.hostList.map((h) => (id: 'host:${h.id}', label: c.hostShortLabel(h.id))),
+          (id: 'pinned', label: '已置顶'),
+        ];
+      default:
+        return const [];
     }
   }
 
@@ -109,18 +294,58 @@ class _MentionPickerSheetState extends State<MentionPickerSheet> {
     bool match(String a, String b) =>
         q.isEmpty || a.toLowerCase().contains(q) || b.toLowerCase().contains(q);
 
-    // 1. Cross-host Codex threads
+    // 1. ChatGPT conversations
+    if (_tab == 'all' || _tab == 'chatgpt') {
+      final now = DateTime.now();
+      final todaySec =
+          DateTime(now.year, now.month, now.day).millisecondsSinceEpoch ~/ 1000;
+      final weekSec = todaySec - 7 * 86400;
+      var added = 0;
+      for (final g in _remoteChatGpt) {
+        if (_tab == 'chatgpt') {
+          if (_subTab == 'today' && g.updatedAt < todaySec) continue;
+          if (_subTab == 'week' &&
+              (g.updatedAt >= todaySec || g.updatedAt < weekSec)) {
+            continue;
+          }
+          if (_subTab == 'earlier' && g.updatedAt >= weekSec) continue;
+        }
+        if (match(g.title, g.subtitle)) {
+          out.add(g);
+          added++;
+          if (_tab == 'all' && added >= 5) break;
+        }
+      }
+    }
+
+    // 2. Cross-host Codex threads
     if (_tab == 'all' || _tab == 'thread') {
+      var added = 0;
       for (final t in c.allThreads) {
         if (t.isArchived || t.id == widget.currentThreadId) continue;
         final meta = c.getThreadMeta(t.hostId, t.id);
         if (meta.hidden) continue;
+        if (_tab == 'thread') {
+          if (_subTab.startsWith('host:') && t.hostId != _subTab.substring(5)) {
+            continue;
+          }
+          if (_subTab == 'active' && !t.isActive) continue;
+          if (_subTab == 'pinned' && !(meta.pinned ?? t.pinned)) continue;
+          if (_subTab == 'tagged' &&
+              meta.tags.isEmpty &&
+              (meta.note?.isEmpty ?? true)) {
+            continue;
+          }
+        }
         final title = meta.alias ?? t.title;
         final proj = c.findProjectForHost(t.hostId, t.projectId)?.name ?? '未分组';
         final hostLabel = c.hostShortLabel(t.hostId);
-        final crossTag = t.hostId != widget.currentHostId ? '跨设备 · ' : '';
-        final sub = '$crossTag$proj · $hostLabel';
-        if (match(title, '$sub ${meta.note ?? ""} ${meta.tags.join(" ")}')) {
+        final isCross = t.hostId != widget.currentHostId;
+        final sub = [
+          proj,
+          if (meta.note != null && meta.note!.isNotEmpty) meta.note!,
+        ].join(' · ');
+        if (match(title, '$sub $hostLabel ${meta.tags.join(" ")}')) {
           out.add(MentionItem(
             kind: 'thread',
             hostId: t.hostId,
@@ -128,45 +353,74 @@ class _MentionPickerSheetState extends State<MentionPickerSheet> {
             title: title,
             subtitle: sub,
             path: t.cwd,
+            badge: isCross ? '跨设备 · $hostLabel' : hostLabel,
+            badgeColor: c.hostColor(t.hostId),
+            trailingText: t.isActive ? '运行中' : _formatRelTime(t.updatedAt),
+            tags: meta.tags,
+            updatedAt: t.updatedAt,
           ));
-        }
-        if (_tab == 'all' && out.length >= 12) break;
-      }
-    }
-
-    // 2. Workspace files
-    if (_tab == 'all' || _tab == 'file') {
-      var added = 0;
-      for (final f in _remoteFiles) {
-        if (match(f.title, f.subtitle)) {
-          out.add(f);
           added++;
           if (_tab == 'all' && added >= 10) break;
         }
       }
     }
 
-    // 3. Skills
-    if (_tab == 'all' || _tab == 'skill') {
+    // 3. Workspace files
+    if (_tab == 'all' || _tab == 'file') {
+      const codeExts = {'dart', 'py', 'js', 'mjs', 'ts', 'tsx', 'kt', 'java', 'cs', 'cpp', 'rs', 'go'};
+      const docExts = {'md', 'txt', 'rst', 'pdf'};
+      const cfgExts = {'json', 'yaml', 'yml', 'toml', 'env', 'ps1', 'sh', 'xml', 'gradle', 'kts'};
       var added = 0;
-      for (final s in _remoteSkills) {
-        if (match(s.title, s.subtitle)) {
-          out.add(s);
+      for (final f in _remoteFiles) {
+        if (_tab == 'file') {
+          final e = f.ext ?? '';
+          if (_subTab == 'code' && !codeExts.contains(e)) continue;
+          if (_subTab == 'doc' && !docExts.contains(e)) continue;
+          if (_subTab == 'config' && !cfgExts.contains(e)) continue;
+        }
+        if (match(f.title, f.subtitle)) {
+          out.add(f);
           added++;
           if (_tab == 'all' && added >= 8) break;
         }
       }
     }
 
-    // 4. Cross-host Projects
+    // 4. Skills
+    if (_tab == 'all' || _tab == 'skill') {
+      var added = 0;
+      for (final s in _remoteSkills) {
+        if (match(s.title, s.subtitle)) {
+          out.add(s);
+          added++;
+          if (_tab == 'all' && added >= 6) break;
+        }
+      }
+    }
+
+    // 5. Cross-host Projects
     if (_tab == 'all' || _tab == 'project') {
       var added = 0;
       for (final ref in c.allHostProjects) {
         final pMeta = c.getProjectMeta(ref.hostId, ref.project.id);
+        if (_tab == 'project') {
+          if (_subTab.startsWith('host:') &&
+              ref.hostId != _subTab.substring(5)) {
+            continue;
+          }
+          if (_subTab == 'pinned' && !(pMeta.pinned ?? ref.project.pinned)) {
+            continue;
+          }
+        }
         final title = pMeta.alias ?? ref.project.name;
         final hostLabel = c.hostShortLabel(ref.hostId);
-        final sub = '$hostLabel · ${ref.project.path}';
-        if (match(title, sub)) {
+        final cnt = (c.hosts[ref.hostId]?.threads.values ?? const [])
+            .where((t) => t.projectId == ref.project.id && !t.isArchived)
+            .length;
+        final sub = pMeta.note?.isNotEmpty == true
+            ? '${pMeta.note} · ${ref.project.path}'
+            : ref.project.path;
+        if (match(title, '$hostLabel $sub')) {
           out.add(MentionItem(
             kind: 'project',
             hostId: ref.hostId,
@@ -174,9 +428,12 @@ class _MentionPickerSheetState extends State<MentionPickerSheet> {
             title: title,
             subtitle: sub,
             path: ref.project.path,
+            badge: hostLabel,
+            badgeColor: c.hostColor(ref.hostId),
+            trailingText: '$cnt 对话',
           ));
           added++;
-          if (_tab == 'all' && added >= 8) break;
+          if (_tab == 'all' && added >= 6) break;
         }
       }
     }
@@ -185,6 +442,8 @@ class _MentionPickerSheetState extends State<MentionPickerSheet> {
 
   IconData _iconFor(MentionItem item) {
     switch (item.kind) {
+      case 'chatgpt':
+        return Icons.auto_awesome_rounded;
       case 'thread':
         return Icons.chat_bubble_outline_rounded;
       case 'file':
@@ -198,28 +457,14 @@ class _MentionPickerSheetState extends State<MentionPickerSheet> {
     }
   }
 
-  Color _colorFor(MentionItem item) {
-    switch (item.kind) {
-      case 'thread':
-        return widget.client.hostColor(item.hostId);
-      case 'file':
-        return const Color(0xFF60A5FA);
-      case 'skill':
-        return const Color(0xFFFBBF24);
-      case 'project':
-        return const Color(0xFFA5B4FC);
-      default:
-        return const Color(0xFFA1A1AA);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final items = _buildItems();
+    final subTabs = _secondaryTabs();
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
     return Container(
-      height: MediaQuery.of(context).size.height * 0.72 + bottomInset,
+      height: MediaQuery.of(context).size.height * 0.78 + bottomInset,
       decoration: const BoxDecoration(
         color: Color(0xFF141417),
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -236,152 +481,255 @@ class _MentionPickerSheetState extends State<MentionPickerSheet> {
               borderRadius: BorderRadius.circular(2),
             ),
           ),
+          // Search bar + force refresh
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-            child: Container(
-              height: 42,
-              decoration: BoxDecoration(
-                color: const Color(0xFF1E1E24),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Row(
-                children: [
-                  const Text('@',
-                      style: TextStyle(
-                          color: Color(0xFFA5B4FC),
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700)),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _searchCtrl,
-                      autofocus: true,
-                      style: const TextStyle(color: Colors.white, fontSize: 14.5),
-                      decoration: const InputDecoration(
-                        hintText: '引用跨机对话、项目文件、Skills 或项目…',
-                        hintStyle:
-                            TextStyle(color: Color(0xFF71717A), fontSize: 14),
-                        border: InputBorder.none,
-                        isDense: true,
-                      ),
-                      onChanged: (v) => setState(() => _query = v),
+            padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Container(
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E1E24),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Row(
+                      children: [
+                        const Text('@',
+                            style: TextStyle(
+                                color: Color(0xFFA5B4FC),
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: _searchCtrl,
+                            autofocus: true,
+                            style: const TextStyle(
+                                color: Colors.white, fontSize: 14.5),
+                            decoration: const InputDecoration(
+                              hintText: '搜索 ChatGPT、跨机对话、文件、Skills…',
+                              hintStyle: TextStyle(
+                                  color: Color(0xFF71717A), fontSize: 13.5),
+                              border: InputBorder.none,
+                              isDense: true,
+                            ),
+                            onChanged: (v) => setState(() => _query = v),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 6),
+                IconButton(
+                  tooltip: '刷新缓存',
+                  icon: _refreshing
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: Color(0xFFA5B4FC),
+                          ),
+                        )
+                      : const Icon(Icons.refresh_rounded,
+                          color: Color(0xFFA1A1AA), size: 20),
+                  onPressed:
+                      _refreshing ? null : () => _loadCatalog(forceRefresh: true),
+                ),
+              ],
             ),
           ),
+          // Level-1 Primary Tabs
           SizedBox(
             height: 36,
             child: ListView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16),
               children: [
-                _tabChip('all', '全部'),
-                _tabChip('thread', '跨机对话'),
-                _tabChip('file', '项目文件'),
-                _tabChip('skill', 'Skills'),
-                _tabChip('project', '跨机项目'),
+                _primaryChip('all', '全部'),
+                _primaryChip('chatgpt',
+                    'ChatGPT${_remoteChatGpt.isNotEmpty ? " ${_remoteChatGpt.length}" : ""}'),
+                _primaryChip('thread', 'Codex 对话'),
+                _primaryChip('file',
+                    '文件${_remoteFiles.isNotEmpty ? " ${_remoteFiles.length}" : ""}'),
+                _primaryChip('skill',
+                    'Skills${_remoteSkills.isNotEmpty ? " ${_remoteSkills.length}" : ""}'),
+                _primaryChip('project', '项目'),
               ],
             ),
           ),
-          const SizedBox(height: 6),
+          // Level-2 Secondary Sub-Tabs
+          if (subTabs.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            SizedBox(
+              height: 30,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                children: subTabs
+                    .map((s) => _secondaryChip(s.id, s.label))
+                    .toList(),
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
           const Divider(color: Color(0xFF232328), height: 1),
           Expanded(
-            child: _loadingRemote && (_tab == 'file' || _tab == 'skill')
-                ? const Center(
-                    child: SizedBox(
-                      width: 22,
-                      height: 22,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Color(0xFFA5B4FC),
-                      ),
+            child: items.isEmpty
+                ? Center(
+                    child: Text(
+                      _refreshing ? '正在拉取列表…' : '没有匹配的可引用内容',
+                      style: const TextStyle(
+                          color: Color(0xFF71717A), fontSize: 13.5),
                     ),
                   )
-                : items.isEmpty
-                    ? const Center(
-                        child: Text(
-                          '没有匹配的可引用内容',
-                          style: TextStyle(
-                              color: Color(0xFF71717A), fontSize: 13.5),
-                        ),
-                      )
-                    : ListView.builder(
-                        itemCount: items.length,
-                        itemBuilder: (_, idx) {
-                          final item = items[idx];
-                          final isCrossHost = item.kind == 'thread' &&
-                              item.hostId != widget.currentHostId;
-                          final color = _colorFor(item);
-                          return ListTile(
-                            dense: true,
-                            leading: Icon(_iconFor(item), color: color, size: 19),
-                            title: Row(
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    item.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                ),
-                                if (isCrossHost) ...[
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 5.5, vertical: 1.5),
-                                    decoration: BoxDecoration(
-                                      color: color.withValues(alpha: 0.16),
-                                      borderRadius: BorderRadius.circular(5),
-                                    ),
-                                    child: Text(
-                                      '跨设备 · ${widget.client.hostShortLabel(item.hostId)}',
-                                      style: TextStyle(
-                                        color: color,
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                            subtitle: Text(
-                              item.subtitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  color: Color(0xFF71717A), fontSize: 11.5),
-                            ),
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              Navigator.pop(context);
-                              widget.onSelect(item);
-                            },
-                          );
-                        },
-                      ),
+                : ListView.separated(
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    itemCount: items.length,
+                    separatorBuilder: (_, __) =>
+                        const Divider(color: Color(0xFF1D1D22), height: 1),
+                    itemBuilder: (_, idx) => _buildRow(items[idx]),
+                  ),
           ),
         ],
       ),
     );
   }
 
-  Widget _tabChip(String id, String label) {
+  Widget _buildRow(MentionItem item) {
+    final badgeColor = item.badgeColor ?? const Color(0xFFA5B4FC);
+    return InkWell(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        Navigator.pop(context);
+        widget.onSelect(item);
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Icon(_iconFor(item), color: badgeColor, size: 19),
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      if (item.badge != null) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: badgeColor.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(5),
+                            border: Border.all(
+                              color: badgeColor.withValues(alpha: 0.35),
+                              width: 0.6,
+                            ),
+                          ),
+                          child: Text(
+                            item.badge!,
+                            style: TextStyle(
+                              color: badgeColor,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              height: 1.1,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      Expanded(
+                        child: Text(
+                          item.subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              color: Color(0xFF8E8E93), fontSize: 11.5),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (item.tags.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 4,
+                      children: item.tags
+                          .take(3)
+                          .map((tag) => Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 5.5, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF232234),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  '#$tag',
+                                  style: const TextStyle(
+                                      color: Color(0xFFA5B4FC), fontSize: 10),
+                                ),
+                              ))
+                          .toList(),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (item.trailingText != null && item.trailingText!.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  item.trailingText!,
+                  style: TextStyle(
+                    color: item.trailingText == '运行中'
+                        ? const Color(0xFFA5B4FC)
+                        : const Color(0xFF636366),
+                    fontSize: 11,
+                    fontWeight: item.trailingText == '运行中'
+                        ? FontWeight.w600
+                        : FontWeight.normal,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _primaryChip(String id, String label) {
     final sel = _tab == id;
     return Padding(
       padding: const EdgeInsets.only(right: 6),
       child: GestureDetector(
         onTap: () {
           HapticFeedback.selectionClick();
-          setState(() => _tab = id);
+          setState(() {
+            _tab = id;
+            _subTab = 'all';
+          });
         },
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -390,7 +738,7 @@ class _MentionPickerSheetState extends State<MentionPickerSheet> {
             borderRadius: BorderRadius.circular(18),
             border: Border.all(
               color: sel ? const Color(0xFFA5B4FC) : const Color(0xFF27272D),
-              width: 0.8,
+              width: 0.85,
             ),
           ),
           alignment: Alignment.center,
@@ -399,6 +747,39 @@ class _MentionPickerSheetState extends State<MentionPickerSheet> {
             style: TextStyle(
               color: sel ? Colors.white : const Color(0xFFA1A1AA),
               fontSize: 12.5,
+              fontWeight: sel ? FontWeight.w600 : FontWeight.normal,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _secondaryChip(String id, String label) {
+    final sel = _subTab == id;
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: GestureDetector(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          setState(() => _subTab = id);
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: sel ? const Color(0xFF232234) : Colors.transparent,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: sel ? const Color(0xFF818CF8) : const Color(0xFF26262C),
+              width: 0.75,
+            ),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            style: TextStyle(
+              color: sel ? const Color(0xFFE0E7FF) : const Color(0xFF8E8E93),
+              fontSize: 11.5,
               fontWeight: sel ? FontWeight.w600 : FontWeight.normal,
             ),
           ),
