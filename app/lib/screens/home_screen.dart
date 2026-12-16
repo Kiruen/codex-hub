@@ -331,11 +331,17 @@ class _HomeScreenState extends State<HomeScreen> {
                             color: Color(0xFFA5B4FC), size: 18)
                         : null,
                     onTap: () {
+                      HapticFeedback.selectionClick();
                       setState(() {
-                        _newThreadHostId = ref.hostId;
-                        _newThreadProjectPath = p.path;
+                        if (selected) {
+                          _newThreadHostId = null;
+                          _newThreadProjectPath = null;
+                        } else {
+                          _newThreadHostId = ref.hostId;
+                          _newThreadProjectPath = p.path;
+                        }
                       });
-                      Navigator.pop(context);
+                      Navigator.pop(ctx);
                     },
                   );
                 },
