@@ -1911,9 +1911,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     textInputAction: TextInputAction.newline,
                     style: const TextStyle(color: Colors.white, fontSize: 15.5),
                     decoration: InputDecoration(
-                      hintText: _status == 'active'
-                          ? '补充指令（输入 @ 跨机引用）'
-                          : '回复 Codex（输入 @ 跨机引用）',
+                      hintText: _status == 'active' ? '补充指令' : '回复 Codex',
                       hintStyle: const TextStyle(
                         color: Color(0xFF8E8E93),
                         fontSize: 15,
