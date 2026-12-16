@@ -10,11 +10,21 @@ import java.util.Locale
 
 class MainActivity : FlutterActivity() {
     private val VOICE_CHANNEL = "com.capable.codex_mobile/voice"
+    private val APP_CHANNEL = "com.capable.codex_mobile/app"
     private val REQ_VOICE = 10912
     private var pendingVoiceResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, APP_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                if (call.method == "moveToBackground") {
+                    moveTaskToBack(true)
+                    result.success(true)
+                } else {
+                    result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, VOICE_CHANNEL)
             .setMethodCallHandler { call, result ->
                 if (call.method == "startVoiceInput") {

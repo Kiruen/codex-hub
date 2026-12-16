@@ -20,7 +20,10 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  static const MethodChannel _appChannel =
+      MethodChannel('com.capable.codex_mobile/app');
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  DateTime? _lastBackPressAt;
   final TextEditingController _searchCtrl = TextEditingController();
   final TextEditingController _quickAskCtrl = TextEditingController();
   final FocusNode _searchFocus = FocusNode();
@@ -798,7 +801,54 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         );
 
-        return Scaffold(
+        return PopScope(
+          canPop: false,
+          onPopInvokedWithResult: (didPop, _) async {
+            if (didPop) return;
+            if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
+              Navigator.of(context).pop();
+              return;
+            }
+            if (_searchMode) {
+              setState(() {
+                _searchMode = false;
+                _searchQuery = '';
+                _searchCtrl.clear();
+              });
+              return;
+            }
+            final now = DateTime.now();
+            if (_lastBackPressAt != null &&
+                now.difference(_lastBackPressAt!) < const Duration(seconds: 2)) {
+              _lastBackPressAt = null;
+              ScaffoldMessenger.of(context).hideCurrentSnackBar();
+              try {
+                await _appChannel.invokeMethod('moveToBackground');
+              } catch (_) {}
+              return;
+            }
+            _lastBackPressAt = now;
+            HapticFeedback.lightImpact();
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                SnackBar(
+                  content: const Text(
+                    '再按一次返回桌面（后台保活）',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white, fontSize: 13.5),
+                  ),
+                  behavior: SnackBarBehavior.floating,
+                  margin: const EdgeInsets.fromLTRB(60, 0, 60, 76),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  backgroundColor: const Color(0xE6222228),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+          },
+          child: Scaffold(
           key: _scaffoldKey,
           backgroundColor: Colors.black,
           drawer: _buildDrawer(),
@@ -849,6 +899,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   )
                 : leftPane,
           ),
+        ),
         );
       },
     );
