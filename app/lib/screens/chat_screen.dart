@@ -3009,11 +3009,108 @@ class _ChatScreenState extends State<ChatScreen> {
     final canSend = _inputCtrl.text.trim().isNotEmpty ||
         _pendingAttachments.isNotEmpty ||
         _pendingMentions.isNotEmpty;
-    final hasCustomModel = _selectedModel != null || _selectedEffort != null;
+    final hasCustomModel = _selectedModel != null ||
+        _selectedEffort != null ||
+        _selectedProvider != 'codex';
+
+    String selectedModelPillText() {
+      final parts = <String>[];
+      if (_selectedProvider == 'antigravity') {
+        parts.add('Antigravity');
+      }
+      if (_selectedModel != null) {
+        parts.add(_selectedModel!);
+      } else if (_selectedProvider == 'antigravity') {
+        parts.add('默认模型');
+      }
+      if (_selectedEffort != null) {
+        final ef = switch (_selectedEffort) {
+          'low' => '低',
+          'medium' => '中',
+          'high' => '高',
+          'xhigh' => '超高',
+          'max' => 'Max',
+          'standard' => '标准',
+          'extended' => '深度',
+          _ => _selectedEffort!,
+        };
+        parts.add(ef);
+      }
+      return parts.join(' · ');
+    }
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (hasCustomModel)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
+                decoration: BoxDecoration(
+                  color: _selectedProvider == 'antigravity'
+                      ? const Color(0xFF172554)
+                      : const Color(0xFF1A2E26),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: _selectedProvider == 'antigravity'
+                        ? const Color(0xFF3B82F6)
+                        : const Color(0xFF34D399),
+                    width: 0.7,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    GestureDetector(
+                      onTap: _openModelEffortSheet,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _selectedProvider == 'antigravity'
+                                ? Icons.auto_awesome_rounded
+                                : Icons.bolt_rounded,
+                            size: 13,
+                            color: _selectedProvider == 'antigravity'
+                                ? const Color(0xFF60A5FA)
+                                : const Color(0xFF34D399),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            selectedModelPillText(),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    GestureDetector(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          _selectedProvider = 'codex';
+                          _selectedModel = null;
+                          _selectedEffort = null;
+                        });
+                      },
+                      child: const Padding(
+                        padding: EdgeInsets.all(2),
+                        child: Icon(Icons.close_rounded,
+                            size: 13.5, color: Color(0xFFA1A1AA)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         _buildPendingMentionsBar(),
         _buildPendingAttachmentsBar(),
         Padding(

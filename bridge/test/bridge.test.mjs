@@ -1,85 +1,256 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { boundDelta, guessMime, visibleItemTypes } from '../presentation.mjs';
+import { boundDelta, guessMime, toMobileItem, visibleItemTypes } from '../presentation.mjs';
 import { buildContextHandoff } from '../providers/handoff.mjs';
 import { createAntigravityProvider } from '../providers/antigravity.mjs';
 import { createChatGptModule } from '../chatgpt.mjs';
 
-test('presentation: boundDelta bounds incoming deltas safely', () => {
-  const delta = boundDelta('hello ', 'world');
-  assert.equal(delta, 'world');
-  const huge = boundDelta('', 'a'.repeat(50000));
-  assert.ok(huge.length <= 50000);
+// ============================================================
+// 1. presentation.mjs tests
+// ============================================================
+test('guessMime: recognizes images, documents, audio, and fallback', () => {
+  assert.equal(guessMime('a.png'), 'image/png');
+  assert.equal(guessMime('B.JPG'), 'image/jpeg');
+  assert.equal(guessMime('c.jpeg'), 'image/jpeg');
+  assert.equal(guessMime('d.webp'), 'image/webp');
+  assert.equal(guessMime('e.gif'), 'image/gif');
+  assert.equal(guessMime('f.pdf'), 'application/pdf');
+  assert.equal(guessMime('unknown.xyz'), 'application/octet-stream');
+  assert.equal(guessMime('noext'), 'application/octet-stream');
 });
 
-test('presentation: guessMime recognizes common image & doc types', () => {
-  assert.equal(guessMime('photo.png'), 'image/png');
-  assert.equal(guessMime('shot.jpg'), 'image/jpeg');
-  assert.equal(guessMime('doc.pdf'), 'application/pdf');
-  assert.ok(Array.isArray(visibleItemTypes) && visibleItemTypes.length > 0);
+test('visibleItemTypes: contains core Codex item types', () => {
+  assert.ok(Array.isArray(visibleItemTypes));
+  assert.ok(visibleItemTypes.length >= 4);
+  assert.ok(visibleItemTypes.includes('userMessage'));
+  assert.ok(visibleItemTypes.includes('agentMessage'));
 });
 
-test('handoff: buildContextHandoff includes files, turns, and respects maxChars', () => {
-  const result = buildContextHandoff({
+test('boundDelta: handles empty, short, unicode, and oversized deltas', () => {
+  assert.equal(boundDelta('', ''), '');
+  assert.equal(boundDelta('hello ', 'world'), 'world');
+  assert.equal(boundDelta('你好', '世界🌍'), '世界🌍');
+  const huge = boundDelta('', 'x'.repeat(200_000));
+  assert.ok(huge.length > 0 && huge.length <= 200_000);
+});
+
+test('toMobileItem: converts userMessage with text', () => {
+  const item = toMobileItem({
+    id: 'u1',
+    type: 'userMessage',
+    content: [{ type: 'text', text: 'Fix login bug' }],
+  });
+  assert.ok(item);
+  assert.equal(item.kind, 'user');
+  assert.equal(item.text, 'Fix login bug');
+});
+
+test('toMobileItem: converts agentMessage with markdown text', () => {
+  const item = toMobileItem({
+    id: 'a1',
+    type: 'agentMessage',
+    text: '## Done\nFixed it.',
+    status: 'completed',
+  });
+  assert.ok(item);
+  assert.equal(item.kind, 'assistant');
+  assert.ok(item.text.includes('## Done'));
+});
+
+test('toMobileItem: converts commandExecution tool item', () => {
+  const item = toMobileItem({
+    id: 'c1',
+    type: 'commandExecution',
+    command: 'npm test',
+    aggregatedOutput: 'All 10 tests passed',
+    exitCode: 0,
+    status: 'completed',
+  });
+  assert.ok(item);
+  assert.equal(item.kind, 'tool');
+  assert.ok((item.title || item.text || '').includes('npm test') || (item.detail || '').includes('All 10 tests passed'));
+});
+
+test('toMobileItem: converts fileChange with diff changes', () => {
+  const item = toMobileItem({
+    id: 'f1',
+    type: 'fileChange',
+    status: 'completed',
+    changes: [
+      { path: 'src/app.ts', kind: 'update', diff: '@@ -1 +1 @@\n-old\n+new' },
+    ],
+  });
+  assert.ok(item);
+  assert.equal(item.kind, 'tool');
+  assert.ok(Array.isArray(item.changes) && item.changes.length === 1);
+  assert.equal(item.changes[0].path, 'src/app.ts');
+});
+
+test('toMobileItem: converts reasoning item', () => {
+  const item = toMobileItem({
+    id: 'r1',
+    type: 'reasoning',
+    summary: ['Analyzing architecture'],
+    content: ['Detailed thought'],
+  });
+  assert.ok(item);
+  assert.equal(item.kind, 'reasoning');
+});
+
+test('toMobileItem: converts webSearch item', () => {
+  const item = toMobileItem({
+    id: 'w1',
+    type: 'webSearch',
+    query: 'flutter reverse listview',
+    status: 'completed',
+  });
+  assert.ok(item);
+  assert.equal(item.kind, 'tool');
+});
+
+test('toMobileItem: returns null for unknown/internal item types', () => {
+  const item = toMobileItem({ id: 'x1', type: 'internalHeartbeat' });
+  assert.equal(item, null);
+});
+
+// ============================================================
+// 2. providers/handoff.mjs tests
+// ============================================================
+test('handoff: builds structured XML packet with files and turns', () => {
+  const out = buildContextHandoff({
     fromProvider: 'codex',
     toProvider: 'antigravity',
-    threadTitle: 'Refactor Auth',
+    threadTitle: 'Auth Refactor',
     cwd: 'C:/Projects/Demo',
     items: [
-      { kind: 'user', text: 'Please add OAuth login' },
-      { kind: 'fileChange', changes: [{ path: 'src/auth.ts' }, { path: 'src/routes.ts' }] },
-      { kind: 'assistant', text: 'Implemented OAuth in src/auth.ts.' },
-      { kind: 'user', text: 'Now add unit tests' },
+      { kind: 'user', text: 'Add OAuth' },
+      { kind: 'fileChange', changes: [{ path: 'a.ts' }, { path: 'b.ts' }, { path: 'a.ts' }] },
+      { kind: 'assistant', text: 'Done adding OAuth.' },
     ],
-    maxChars: 5000,
   });
-  assert.ok(result.includes('<context_handoff from="codex" to="antigravity">'));
-  assert.ok(result.includes('Refactor Auth'));
-  assert.ok(result.includes('src/auth.ts'));
-  assert.ok(result.includes('Now add unit tests'));
-  assert.ok(result.includes('</context_handoff>'));
+  assert.ok(out.includes('<context_handoff from="codex" to="antigravity">'));
+  assert.ok(out.includes('Thread: Auth Refactor'));
+  assert.ok(out.includes('Workspace: C:/Projects/Demo'));
+  assert.ok(out.includes('Modified Files: a.ts, b.ts'));
+  assert.ok(out.includes('[User]: Add OAuth'));
+  assert.ok(out.includes('[codex]: Done adding OAuth.'));
+  assert.ok(out.includes('</context_handoff>'));
 });
 
-test('handoff: buildContextHandoff enforces maxChars budget on huge history', () => {
-  const hugeItems = Array.from({ length: 30 }, (_, i) => ({
-    kind: i % 2 === 0 ? 'user' : 'assistant',
-    text: `Turn ${i}: ` + 'x'.repeat(1500),
-  }));
-  const result = buildContextHandoff({
+test('handoff: handles empty items and missing metadata gracefully', () => {
+  const out = buildContextHandoff({
     fromProvider: 'antigravity',
     toProvider: 'codex',
-    threadTitle: 'Huge Thread',
-    cwd: '',
-    items: hugeItems,
-    maxChars: 4000,
+    items: [],
   });
-  assert.ok(result.length < 7000);
-  assert.ok(result.includes('Turn 29'));
+  assert.ok(out.includes('<context_handoff from="antigravity" to="codex">'));
+  assert.ok(out.includes('Thread: Untitled'));
 });
 
-test('antigravity provider: listModels returns structured models and interrupt is safe', async () => {
+test('handoff: enforces maxChars budget and preserves latest turns', () => {
+  const items = Array.from({ length: 40 }, (_, i) => ({
+    kind: i % 2 === 0 ? 'user' : 'assistant',
+    text: `Msg#${i}: ` + 'z'.repeat(1200),
+  }));
+  const out = buildContextHandoff({
+    fromProvider: 'codex',
+    toProvider: 'antigravity',
+    threadTitle: 'Long Session',
+    items,
+    maxChars: 3500,
+  });
+  assert.ok(out.length < 6500);
+  assert.ok(out.includes('Msg#39'));
+  assert.ok(!out.includes('Msg#0:'));
+});
+
+test('handoff: truncates individual oversized turn to ~2200 chars', () => {
+  const out = buildContextHandoff({
+    fromProvider: 'codex',
+    toProvider: 'antigravity',
+    items: [{ kind: 'assistant', text: 'A'.repeat(10_000) }],
+  });
+  assert.ok(out.length < 3000);
+});
+
+test('handoff: caps modified files list at 25 files', () => {
+  const changes = Array.from({ length: 40 }, (_, i) => ({ path: `file_${i}.ts` }));
+  const out = buildContextHandoff({
+    fromProvider: 'codex',
+    toProvider: 'antigravity',
+    items: [{ kind: 'fileChange', changes }],
+  });
+  assert.ok(out.includes('file_0.ts'));
+  assert.ok(out.includes('file_24.ts'));
+  assert.ok(!out.includes('file_30.ts'));
+});
+
+// ============================================================
+// 3. providers/antigravity.mjs tests
+// ============================================================
+test('antigravity: listModels returns valid schema and caches result', async () => {
   const agy = createAntigravityProvider();
-  const info = await agy.listModels(false);
-  assert.equal(typeof info.available, 'boolean');
-  assert.equal(typeof info.loggedIn, 'boolean');
-  assert.ok(Array.isArray(info.models));
-  assert.ok(info.models.length > 0);
-  assert.ok(info.models[0].slug);
-  assert.equal(agy.interrupt('non-existent-thread'), false);
+  const first = await agy.listModels(false);
+  assert.equal(typeof first.available, 'boolean');
+  assert.equal(typeof first.loggedIn, 'boolean');
+  assert.ok(Array.isArray(first.models) && first.models.length > 0);
+  for (const m of first.models) {
+    assert.ok(typeof m.slug === 'string' && m.slug.length > 0);
+    assert.ok(typeof m.name === 'string' && m.name.length > 0);
+    assert.ok(Array.isArray(m.efforts) && m.efforts.length > 0);
+  }
+  const second = await agy.listModels(false);
+  assert.equal(second.models.length, first.models.length);
 });
 
-test('chatgpt module: ensureChatWorkspace creates isolated directory', () => {
-  const fakeHome = join(tmpdir(), `codex-hub-test-${Date.now()}`);
-  const cg = createChatGptModule(fakeHome);
-  const ws = cg.ensureChatWorkspace();
-  assert.ok(existsSync(ws));
-  assert.equal(cg.readToken(), '');
+test('antigravity: interrupt returns false for unknown threadId', () => {
+  const agy = createAntigravityProvider();
+  assert.equal(agy.interrupt('does-not-exist'), false);
 });
 
-test('live local bridge integration (if running on 127.0.0.1:17880)', async (t) => {
+// ============================================================
+// 4. chatgpt.mjs tests
+// ============================================================
+test('chatgpt: ensureChatWorkspace is idempotent and creates directory', () => {
+  const dir = join(tmpdir(), `codex-hub-cg-${Date.now()}`);
+  try {
+    const cg = createChatGptModule(dir);
+    const ws1 = cg.ensureChatWorkspace();
+    const ws2 = cg.ensureChatWorkspace();
+    assert.equal(ws1, ws2);
+    assert.ok(existsSync(ws1));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('chatgpt: readToken handles missing, malformed, and valid auth.json', () => {
+  const dir = join(tmpdir(), `codex-hub-auth-${Date.now()}`);
+  mkdirSync(dir, { recursive: true });
+  try {
+    const cg = createChatGptModule(dir);
+    assert.equal(cg.readToken(), '');
+
+    writeFileSync(join(dir, 'auth.json'), '{bad json', 'utf8');
+    assert.equal(cg.readToken(), '');
+
+    writeFileSync(join(dir, 'auth.json'), JSON.stringify({ tokens: { access_token: 'tok-nested' } }), 'utf8');
+    assert.equal(cg.readToken(), 'tok-nested');
+
+    writeFileSync(join(dir, 'auth.json'), JSON.stringify({ access_token: 'tok-top' }), 'utf8');
+    assert.equal(cg.readToken(), 'tok-top');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ============================================================
+// 5. Live local Bridge HTTP + WS integration tests
+// ============================================================
+test('live bridge: /health, /api/accounts, 404, and WS auth/providers.list', async (t) => {
   let health;
   try {
     const r = await fetch('http://127.0.0.1:17880/health');
@@ -90,10 +261,53 @@ test('live local bridge integration (if running on 127.0.0.1:17880)', async (t) 
   }
   assert.equal(health.ok, true);
   assert.equal(health.mode, 'direct');
+  assert.equal(typeof health.projects, 'number');
+  assert.equal(typeof health.threads, 'number');
+
+  const notFound = await fetch('http://127.0.0.1:17880/no-such-route');
+  assert.equal(notFound.status, 404);
 
   const accResp = await fetch('http://127.0.0.1:17880/api/accounts');
   assert.equal(accResp.status, 200);
   const acc = await accResp.json();
   assert.equal(typeof acc.codex?.loggedIn, 'boolean');
   assert.equal(typeof acc.antigravity?.available, 'boolean');
+
+  const envPath = join(import.meta.dirname, '..', '.env');
+  if (existsSync(envPath)) {
+    const { WebSocket } = await import('../node_modules/ws/wrapper.mjs');
+    const token = readFileSync(envPath, 'utf8').match(/^ACCESS_TOKEN=(.+)$/m)?.[1]?.trim() || '';
+    if (token) {
+      // Invalid token must be rejected with 401
+      await assert.rejects(async () => {
+        const badWs = new WebSocket('ws://127.0.0.1:17880/ws?token=wrong-token');
+        await new Promise((res, rej) => {
+          badWs.once('open', res);
+          badWs.once('error', rej);
+        });
+      });
+
+      // Valid token + providers.list RPC
+      const ws = new WebSocket(`ws://127.0.0.1:17880/ws?token=${encodeURIComponent(token)}`);
+      await new Promise((res, rej) => {
+        ws.once('open', res);
+        ws.once('error', rej);
+      });
+      ws.send(JSON.stringify({ type: 'request', id: 't-prov', method: 'providers.list', params: {} }));
+      const reply = await new Promise((res, rej) => {
+        const timer = setTimeout(() => rej(new Error('timeout')), 8000);
+        ws.on('message', (raw) => {
+          const m = JSON.parse(raw.toString());
+          if (m.type === 'response' && m.id === 't-prov') {
+            clearTimeout(timer);
+            res(m);
+          }
+        });
+      });
+      ws.close();
+      assert.ok(Array.isArray(reply.result?.providers));
+      assert.ok(reply.result.providers.some((p) => p.id === 'codex'));
+      assert.ok(reply.result.providers.some((p) => p.id === 'antigravity'));
+    }
+  }
 });
