@@ -270,8 +270,11 @@ class _ChatScreenState extends State<ChatScreen> {
       if (!mounted) return;
       setState(() {
         if (incoming.kind == 'user') {
-          _items.removeWhere((e) =>
-              e.id.startsWith('local-') && e.text.trim() == incoming.text.trim());
+          final localIdx = _items.indexWhere(
+              (e) => e.id.startsWith('local-') && e.kind == 'user');
+          if (localIdx >= 0) {
+            _items.removeAt(localIdx);
+          }
         }
         final idx = _items.indexWhere((e) => e.id == incoming.id);
         if (idx >= 0) {
@@ -550,10 +553,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
     final localId = 'local-${DateTime.now().microsecondsSinceEpoch}';
     final quoteText = _quotedReplyText;
-    final editIdx = _editingMessageIndex;
     final effectivePrompt = [
-      if (editIdx != null)
-        '[System note: The user edited their previous message; treat this revised message as replacing the prior turn.]',
       if (quoteText != null && quoteText.isNotEmpty)
         '<quoted_message>\n$quoteText\n</quoted_message>',
       rawText,
@@ -567,9 +567,6 @@ class _ChatScreenState extends State<ChatScreen> {
       _quotedReplyText = null;
       _quotedReplyAuthor = null;
       _editingMessageIndex = null;
-      if (editIdx != null && editIdx >= 0 && editIdx < _items.length) {
-        _items.removeRange(editIdx, _items.length);
-      }
       _items.add(ChatItem(
         id: localId,
         kind: 'user',
@@ -1799,18 +1796,11 @@ class _ChatScreenState extends State<ChatScreen> {
             ListTile(
               leading: const Icon(Icons.edit_outlined,
                   color: Colors.white, size: 20),
-              title: const Text('编辑并回退重发',
+              title: const Text('从此处编辑回退',
                   style: TextStyle(color: Colors.white, fontSize: 15)),
               onTap: () {
                 Navigator.pop(ctx);
-                final idx = _items.indexOf(item);
-                setState(() {
-                  _editingMessageIndex = idx >= 0 ? idx : null;
-                });
-                _inputCtrl.text = item.text;
-                _inputCtrl.selection =
-                    TextSelection.collapsed(offset: _inputCtrl.text.length);
-                _focusNode.requestFocus();
+                _confirmEditRollback(item);
               },
             ),
             ListTile(
@@ -1832,6 +1822,85 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _confirmEditRollback(ChatItem item) async {
+    final idx = _items.indexOf(item);
+    if (idx < 0) return;
+    // Count how many user turns from this item to the end of the chat
+    int numTurns = 0;
+    for (var i = idx; i < _items.length; i++) {
+      if (_items[i].kind == 'user') numTurns++;
+    }
+    if (numTurns <= 0) numTurns = 1;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dctx) => AlertDialog(
+        backgroundColor: const Color(0xFF141417),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: const BorderSide(color: Color(0xFF2C2C30)),
+        ),
+        title: const Text(
+          '从此处编辑回退？',
+          style: TextStyle(
+              color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600),
+        ),
+        content: Text(
+          '将对话回退到此消息之前（撤销最近 $numTurns 轮对话），原消息文本会回到输入框中，已修改的本地文件保持不变。',
+          style: const TextStyle(
+              color: Color(0xFFA1A1AA), fontSize: 13.5, height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dctx, false),
+            child: const Text('取消',
+                style: TextStyle(color: Color(0xFF8E8E93))),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF2563EB),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10)),
+            ),
+            onPressed: () => Navigator.pop(dctx, true),
+            child: const Text('回退并编辑'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    HapticFeedback.mediumImpact();
+    try {
+      if (_threadId.isNotEmpty) {
+        await widget.client.rollbackThread(
+          _activeHostId,
+          _threadId,
+          numTurns: numTurns,
+          itemId: item.id,
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        final curIdx = _items.indexOf(item);
+        if (curIdx >= 0) {
+          _items.removeRange(curIdx, _items.length);
+        }
+        _status = 'idle';
+      });
+      _inputCtrl.text = item.text;
+      _inputCtrl.selection =
+          TextSelection.collapsed(offset: _inputCtrl.text.length);
+      _focusNode.requestFocus();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error =
+            '回退失败: ${e.toString().replaceFirst("Exception: ", "")}');
+      }
+    }
   }
 
   void _openAssistantMoreMenu(ChatItem item) {

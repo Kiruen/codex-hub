@@ -910,6 +910,37 @@ async function handleRequest(method, params, source, clientWs) {
     await app.call('turn/interrupt', turnId ? { threadId, turnId } : { threadId });
     return { threadId, interrupted: true };
   }
+  if (method === 'thread.rollback') {
+    const numTurns = Math.max(0, Number(params?.numTurns || 0));
+    const itemId = String(params?.itemId || '').trim();
+    antigravity.interrupt(threadId);
+
+    // 1. Check if rolling back inside Antigravity overlays
+    const overlays = threadProviderOverlays.get(threadId);
+    if (overlays && itemId) {
+      const idx = overlays.findIndex((x) => x.id === itemId);
+      if (idx >= 0) {
+        overlays.splice(idx);
+        antigravity.resetConversation(threadId);
+        return { threadId, rolledBack: true, scope: 'overlay' };
+      }
+    }
+
+    // 2. Otherwise roll back Codex thread turns via official thread/rollback RPC
+    if (overlays) overlays.length = 0;
+    antigravity.resetConversation(threadId);
+    if (numTurns > 0) {
+      await app.ensure();
+      try {
+        await app.call('thread/rollback', { threadId, numTurns });
+      } catch (err) {
+        // Some Codex versions require thread/resume first
+        await app.call('thread/resume', { threadId, excludeTurns: true }).catch(() => {});
+        await app.call('thread/rollback', { threadId, numTurns });
+      }
+    }
+    return { threadId, rolledBack: true, numTurns, scope: 'codex' };
+  }
   if (method === 'thread.respondPrompt') {
     const promptId = String(params?.promptId || '');
     const entry = pendingPrompts.get(promptId);
@@ -1114,10 +1145,20 @@ async function handleRequest(method, params, source, clientWs) {
       emitThreadEvent(threadId, { kind: 'item', item: handoffItem });
     }
 
+    const rawUserText = String(params?.text || '');
+    const extractedQuotes = [];
+    const cleanUserText = rawUserText
+      .replace(/<quoted_message>\s*([\s\S]*?)\s*<\/quoted_message>\s*/g, (_m, q) => {
+        const qt = String(q || '').trim();
+        if (qt) extractedQuotes.push(qt);
+        return '';
+      })
+      .trim();
     const userItem = {
       id: `agy-u-${Date.now()}`,
       kind: 'user',
-      text: String(params?.text || ''),
+      text: cleanUserText || rawUserText,
+      annotations: extractedQuotes,
       status: 'completed',
     };
     overlays.push(userItem);

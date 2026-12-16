@@ -280,6 +280,10 @@ export function createAntigravityProvider() {
     return false;
   }
 
+  function resetConversation(threadId) {
+    threadConvMap.delete(threadId);
+  }
+
   return {
     id: 'antigravity',
     name: 'Antigravity (Gemini)',
@@ -287,5 +291,6 @@ export function createAntigravityProvider() {
     listModels,
     sendTurn,
     interrupt,
+    resetConversation,
   };
 }

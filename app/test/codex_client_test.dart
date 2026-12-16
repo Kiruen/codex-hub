@@ -99,6 +99,15 @@ void main() {
         'status': 'completed',
       });
       expect(done.isStreaming, false);
+
+      final quoted = ChatItem.fromJson({
+        'id': 'u-q',
+        'kind': 'user',
+        'text': '<quoted_message>\nPrior reply\n</quoted_message>\n\nFollow up?',
+        'status': 'completed',
+      });
+      expect(quoted.text, 'Follow up?');
+      expect(quoted.annotations, ['Prior reply']);
     });
 
     test('ThreadMeta / ProjectMeta / HostMeta JSON round-trips cleanly', () {

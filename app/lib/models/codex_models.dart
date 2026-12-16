@@ -349,14 +349,24 @@ class ChatItem {
         .map((e) => e.toString())
         .where((s) => s.isNotEmpty)
         .toList();
+    final kindStr = (json['kind'] ?? 'assistant').toString();
+    var textStr = (json['text'] ?? '').toString();
+    if (kindStr == 'user' && textStr.contains('<quoted_message>')) {
+      final rx = RegExp(r'<quoted_message>\s*([\s\S]*?)\s*</quoted_message>\s*');
+      textStr = textStr.replaceAllMapped(rx, (m) {
+        final q = (m.group(1) ?? '').trim();
+        if (q.isNotEmpty && !anns.contains(q)) anns.add(q);
+        return '';
+      }).trim();
+    }
     final chgs = ((json['changes'] as List?) ?? const [])
         .whereType<Map>()
         .map((e) => FileDiffEntry.fromJson(Map<String, dynamic>.from(e)))
         .toList();
     return ChatItem(
       id: (json['id'] ?? '').toString(),
-      kind: (json['kind'] ?? 'assistant').toString(),
-      text: (json['text'] ?? '').toString(),
+      kind: kindStr,
+      text: textStr,
       title: json['title']?.toString(),
       detail: json['detail']?.toString(),
       status: (json['status'] ?? 'completed').toString(),

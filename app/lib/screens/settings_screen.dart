@@ -315,7 +315,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const ListTile(
                     title: Text('版本',
                         style: TextStyle(color: Colors.white, fontSize: 14.5)),
-                    trailing: Text('Codex Hub v1.5.0',
+                    trailing: Text('Codex Hub v1.5.1',
                         style: TextStyle(
                             color: Color(0xFF8E8E93), fontSize: 12.5)),
                   ),

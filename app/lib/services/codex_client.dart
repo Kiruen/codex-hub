@@ -1698,6 +1698,24 @@ class CodexClient extends ChangeNotifier {
     await request(hostId, 'thread.interrupt', {'threadId': threadId});
   }
 
+  Future<Map<String, dynamic>> rollbackThread(
+    String hostId,
+    String threadId, {
+    required int numTurns,
+    String? itemId,
+  }) async {
+    return request(
+      hostId,
+      'thread.rollback',
+      {
+        'threadId': threadId,
+        'numTurns': numTurns,
+        if (itemId != null && itemId.isNotEmpty) 'itemId': itemId,
+      },
+      timeout: const Duration(seconds: 20),
+    );
+  }
+
   @override
   void dispose() {
     _disposed = true;
