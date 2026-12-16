@@ -1900,140 +1900,188 @@ class _ChatScreenState extends State<ChatScreen> {
   void _openModelEffortSheet() {
     _unfocus();
     HapticFeedback.lightImpact();
-    const models = <({String? id, String label})>[
-      (id: null, label: '默认（跟随主机）'),
-      (id: 'gpt-5.4', label: 'GPT-5.4'),
-      (id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex'),
-      (id: 'gpt-5.2-codex', label: 'GPT-5.2 Codex'),
-      (id: 'o3', label: 'o3'),
-    ];
-    const efforts = <({String? id, String label})>[
-      (id: null, label: '默认'),
-      (id: 'low', label: '低'),
-      (id: 'medium', label: '中'),
-      (id: 'high', label: '高'),
-      (id: 'xhigh', label: '超高'),
-    ];
+    List<Map<String, dynamic>> liveModels =
+        widget.client.getCachedHostModels(widget.thread.hostId) ?? [];
+    bool loadingModels = liveModels.isEmpty;
+
+    String effortLabel(String e) {
+      switch (e) {
+        case 'low':
+          return '低';
+        case 'medium':
+          return '中';
+        case 'high':
+          return '高';
+        case 'xhigh':
+          return '超高';
+        case 'max':
+          return 'Max';
+        case 'ultra':
+          return 'Ultra';
+        default:
+          return e;
+      }
+    }
+
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF141417),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
       builder: (_) => StatefulBuilder(
-        builder: (ctx, setModalState) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF3A3A3C),
-                      borderRadius: BorderRadius.circular(2),
+        builder: (ctx, setModalState) {
+          if (loadingModels) {
+            loadingModels = false;
+            widget.client
+                .fetchHostModels(widget.thread.hostId)
+                .then((fetched) {
+              if (ctx.mounted) {
+                setModalState(() => liveModels = fetched);
+              }
+            }).catchError((_) {});
+          }
+
+          final currentModelObj = liveModels
+              .where((m) => m['slug']?.toString() == _selectedModel)
+              .firstOrNull;
+          final supportedEfforts = currentModelObj != null
+              ? ((currentModelObj['efforts'] as List?) ?? const [])
+                  .map((e) => e.toString())
+                  .toList()
+              : const ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF3A3A3C),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 14),
-                const Text('模型选择',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600)),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: models.map((m) {
-                    final sel = _selectedModel == m.id;
-                    return GestureDetector(
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        setState(() => _selectedModel = m.id);
-                        setModalState(() {});
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: sel
-                              ? const Color(0xFF2B2B34)
-                              : const Color(0xFF1C1C20),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: sel
-                                ? const Color(0xFFA5B4FC)
-                                : const Color(0xFF2D2D33),
-                            width: 0.9,
-                          ),
-                        ),
-                        child: Text(
-                          m.label,
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      const Text('模型选择',
                           style: TextStyle(
-                            color: sel ? Colors.white : const Color(0xFFA1A1AA),
-                            fontSize: 13,
-                            fontWeight:
-                                sel ? FontWeight.w600 : FontWeight.normal,
-                          ),
+                              color: Colors.white,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600)),
+                      const SizedBox(width: 8),
+                      Text(
+                        widget.client.hostShortLabel(widget.thread.hostId),
+                        style: TextStyle(
+                          color: widget.client.hostColor(widget.thread.hostId),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 18),
-                const Text('思考档位 (Reasoning Effort)',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600)),
-                const SizedBox(height: 10),
-                Row(
-                  children: efforts.map((e) {
-                    final sel = _selectedEffort == e.id;
-                    return Expanded(
-                      child: GestureDetector(
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _choiceChip(
+                        label: '默认（跟随主机）',
+                        selected: _selectedModel == null,
                         onTap: () {
                           HapticFeedback.selectionClick();
-                          setState(() => _selectedEffort = e.id);
+                          setState(() => _selectedModel = null);
                           setModalState(() {});
                         },
-                        child: Container(
-                          margin: const EdgeInsets.symmetric(horizontal: 3),
-                          padding: const EdgeInsets.symmetric(vertical: 9),
-                          decoration: BoxDecoration(
-                            color: sel
-                                ? const Color(0xFF2B2B34)
-                                : const Color(0xFF1C1C20),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: sel
-                                  ? const Color(0xFFA5B4FC)
-                                  : const Color(0xFF2D2D33),
-                              width: 0.9,
-                            ),
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            e.label,
-                            style: TextStyle(
-                              color:
-                                  sel ? Colors.white : const Color(0xFFA1A1AA),
-                              fontSize: 12.5,
-                              fontWeight:
-                                  sel ? FontWeight.w600 : FontWeight.normal,
-                            ),
-                          ),
-                        ),
                       ),
-                    );
-                  }).toList(),
-                ),
-              ],
+                      ...liveModels.map((m) {
+                        final slug = m['slug'].toString();
+                        final name = (m['name'] ?? slug).toString();
+                        return _choiceChip(
+                          label: name,
+                          selected: _selectedModel == slug,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() => _selectedModel = slug);
+                            setModalState(() {});
+                          },
+                        );
+                      }),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  const Text('思考档位 (Reasoning Effort)',
+                      style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _choiceChip(
+                        label: '默认',
+                        selected: _selectedEffort == null,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _selectedEffort = null);
+                          setModalState(() {});
+                        },
+                      ),
+                      ...supportedEfforts.map((e) => _choiceChip(
+                            label: effortLabel(e),
+                            selected: _selectedEffort == e,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _selectedEffort = e);
+                              setModalState(() {});
+                            },
+                          )),
+                    ],
+                  ),
+                ],
+              ),
             ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _choiceChip({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xFF2B2B34) : const Color(0xFF1C1C20),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: selected
+                ? const Color(0xFFA5B4FC)
+                : const Color(0xFF2D2D33),
+            width: 0.9,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? Colors.white : const Color(0xFFA1A1AA),
+            fontSize: 13,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
           ),
         ),
       ),

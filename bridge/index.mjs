@@ -939,6 +939,25 @@ async function handleRequest(method, params, source, clientWs) {
     const chatgptChats = allChatGpt.filter((c) => !q || c.title.toLowerCase().includes(q));
     return { skills, files, chatgptChats };
   }
+  if (method === 'models.list') {
+    const cachePath = join(codexHome, 'models_cache.json');
+    if (!existsSync(cachePath)) return { models: [] };
+    try {
+      const data = JSON.parse(readFileSync(cachePath, 'utf8'));
+      const models = (data?.models || [])
+        .filter((m) => m && m.slug && m.visibility !== 'hide')
+        .map((m) => ({
+          slug: String(m.slug),
+          name: String(m.display_name || m.slug),
+          efforts: Array.isArray(m.supported_reasoning_levels)
+            ? m.supported_reasoning_levels.map((e) => String(e.effort || '')).filter(Boolean)
+            : ['low', 'medium', 'high'],
+        }));
+      return { models };
+    } catch {
+      return { models: [] };
+    }
+  }
   if (method === 'chatgpt.read') {
     const convId = String(params?.conversationId || '').trim();
     if (!convId) throw new Error('缺少 ChatGPT 对话 ID');

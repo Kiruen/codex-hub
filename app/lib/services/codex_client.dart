@@ -103,6 +103,7 @@ class CodexClient extends ChangeNotifier {
   final Map<String, Uint8List?> _mediaCache = {};
   final Map<String, Future<Uint8List?>> _mediaInFlight = {};
   final Map<String, Map<String, dynamic>> _mentionCatalogCache = {};
+  final Map<String, List<Map<String, dynamic>>> _hostModelsCache = {};
 
   int _reqSerial = 0;
   int _gen = 0;
@@ -1393,6 +1394,26 @@ class CodexClient extends ChangeNotifier {
     }
     buf.write(userText);
     return buf.toString().trim();
+  }
+
+  List<Map<String, dynamic>>? getCachedHostModels(String hostId) =>
+      _hostModelsCache[hostId];
+
+  Future<List<Map<String, dynamic>>> fetchHostModels(String hostId) async {
+    if (demoMode) {
+      return [
+        {'slug': 'gpt-6.3-astra', 'name': 'GPT-6.3-Astra', 'efforts': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']},
+        {'slug': 'gpt-6.2-sol', 'name': 'GPT-6.2-Sol', 'efforts': ['low', 'medium', 'high', 'xhigh', 'max']},
+      ];
+    }
+    final res = await request(hostId, 'models.list', const {},
+        timeout: const Duration(seconds: 8));
+    final list = ((res['models'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    if (list.isNotEmpty) _hostModelsCache[hostId] = list;
+    return list;
   }
 
   Future<Map<String, dynamic>> readTextFile(String hostId, String path) async {
