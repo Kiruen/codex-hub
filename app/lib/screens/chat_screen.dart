@@ -1318,7 +1318,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             if (item.text.isNotEmpty)
               GestureDetector(
-                onLongPress: () => _copyText(item.text),
+                onLongPress: () => _openUserMessageMenu(item),
                 child: Container(
                   constraints: BoxConstraints(
                     maxWidth: MediaQuery.of(context).size.width * 0.82,
@@ -1510,12 +1510,10 @@ class _ChatScreenState extends State<ChatScreen> {
       );
     }
 
-    // Assistant / Plan message with rich Markdown
+    // Assistant / Plan message with rich Markdown (native long-press free text selection)
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
-      child: GestureDetector(
-        onLongPress: () => _copyText(item.text),
-        child: Column(
+      child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             MarkdownBody(
@@ -1660,7 +1658,6 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
           ],
         ),
-      ),
     );
   }
 
@@ -1677,6 +1674,116 @@ class _ChatScreenState extends State<ChatScreen> {
         child: Padding(
           padding: const EdgeInsets.all(4),
           child: Icon(icon, size: 17, color: const Color(0xFF8E8E93)),
+        ),
+      ),
+    );
+  }
+
+  void _openUserMessageMenu(ChatItem item) {
+    _unfocus();
+    HapticFeedback.mediumImpact();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF1C1C1F),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 10),
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: const Color(0xFF3A3A3C),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(height: 8),
+            ListTile(
+              leading: const Icon(Icons.copy_rounded,
+                  color: Colors.white, size: 20),
+              title: const Text('复制',
+                  style: TextStyle(color: Colors.white, fontSize: 15)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _copyText(item.text);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.text_fields_rounded,
+                  color: Colors.white, size: 20),
+              title: const Text('选择文本',
+                  style: TextStyle(color: Colors.white, fontSize: 15)),
+              onTap: () {
+                Navigator.pop(ctx);
+                showModalBottomSheet(
+                  context: context,
+                  isScrollControlled: true,
+                  backgroundColor: const Color(0xFF141417),
+                  shape: const RoundedRectangleBorder(
+                    borderRadius:
+                        BorderRadius.vertical(top: Radius.circular(22)),
+                  ),
+                  builder: (sctx) => SafeArea(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: MediaQuery.of(sctx).size.height * 0.78,
+                      ),
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
+                        child: SelectableText(
+                          item.text,
+                          style: const TextStyle(
+                            color: Color(0xFFF4F4F5),
+                            fontSize: 15.5,
+                            height: 1.55,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.edit_outlined,
+                  color: Colors.white, size: 20),
+              title: const Text('编辑消息',
+                  style: TextStyle(color: Colors.white, fontSize: 15)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _inputCtrl.text = item.text;
+                _inputCtrl.selection =
+                    TextSelection.collapsed(offset: _inputCtrl.text.length);
+                _focusNode.requestFocus();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.format_quote_rounded,
+                  color: Colors.white, size: 20),
+              title: const Text('引用回复',
+                  style: TextStyle(color: Colors.white, fontSize: 15)),
+              onTap: () {
+                Navigator.pop(ctx);
+                final snippet = item.text.trim().length > 140
+                    ? '${item.text.trim().substring(0, 140)}…'
+                    : item.text.trim();
+                final quoted =
+                    snippet.split('\n').map((l) => '> $l').join('\n');
+                final cur = _inputCtrl.text;
+                _inputCtrl.text =
+                    cur.isEmpty ? '$quoted\n\n' : '$cur\n$quoted\n\n';
+                _inputCtrl.selection =
+                    TextSelection.collapsed(offset: _inputCtrl.text.length);
+                _focusNode.requestFocus();
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
         ),
       ),
     );
