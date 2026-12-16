@@ -299,6 +299,88 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
               ),
               const SizedBox(height: 20),
+              _sectionTitle('跨主机文件透传与缓存'),
+              _card(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.swap_horiz_rounded,
+                                color: Color(0xFF60A5FA), size: 20),
+                            const SizedBox(width: 10),
+                            const Expanded(
+                              child: Text('单文件透传上限',
+                                  style: TextStyle(
+                                      color: Colors.white, fontSize: 14.5)),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 9, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF1D3557),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '${c.maxRelayFileMb} MB',
+                                style: const TextStyle(
+                                  color: Color(0xFF93C5FD),
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          '跨主机 @ 引用图片/音视频/文件或拉取 ChatGPT 附件时的单文件大小上限（超出将自动跳过并注明）',
+                          style: TextStyle(
+                              color: Color(0xFF71717A), fontSize: 12),
+                        ),
+                        SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            activeTrackColor: const Color(0xFF3B82F6),
+                            inactiveTrackColor: const Color(0xFF27272A),
+                            thumbColor: const Color(0xFF60A5FA),
+                            overlayColor: const Color(0xFF3B82F6)
+                                .withValues(alpha: 0.18),
+                            trackHeight: 3,
+                          ),
+                          child: Slider(
+                            value: c.maxRelayFileMb.toDouble().clamp(2, 50),
+                            min: 2,
+                            max: 50,
+                            divisions: 24,
+                            label: '${c.maxRelayFileMb} MB',
+                            onChanged: (v) {
+                              c.setMaxRelayFileMb(v.round());
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(color: Color(0xFF232328), height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.folder_zip_outlined,
+                        color: Color(0xFF34D399), size: 21),
+                    title: const Text('管理各主机上下文缓存文件',
+                        style: TextStyle(color: Colors.white, fontSize: 14.5)),
+                    subtitle: const Text(
+                        '查看或清理 ~/.codex/context-bundles/ 中落盘的跨主机附件（7 天自动过期）',
+                        style: TextStyle(
+                            color: Color(0xFF71717A), fontSize: 12)),
+                    trailing: const Icon(Icons.chevron_right_rounded,
+                        color: Color(0xFF71717A)),
+                    onTap: () => _openBundleManagerSheet(c),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
               _sectionTitle('关于 Codex Hub'),
               _card(
                 children: [
@@ -315,7 +397,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const ListTile(
                     title: Text('版本',
                         style: TextStyle(color: Colors.white, fontSize: 14.5)),
-                    trailing: Text('Codex Hub v1.7.0',
+                    trailing: Text('Codex Hub v1.8.0',
                         style: TextStyle(
                             color: Color(0xFF8E8E93), fontSize: 12.5)),
                   ),
@@ -323,6 +405,333 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ],
           ),
+        );
+      },
+    );
+  }
+
+  Future<void> _openBundleManagerSheet(CodexClient c) async {
+    final hosts = c.hostList;
+    if (hosts.isEmpty) {
+      _toast('暂无可用主机');
+      return;
+    }
+    String selectedHostId = hosts
+        .firstWhere((h) => h.online, orElse: () => hosts.first)
+        .id;
+
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF141417),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        bool loading = true;
+        String? errorText;
+        String baseDir = '';
+        int totalBytes = 0;
+        List<Map<String, dynamic>> bundles = const [];
+        bool initialized = false;
+
+        String formatBytes(int bytes) {
+          if (bytes < 1024) return '$bytes B';
+          if (bytes < 1024 * 1024) {
+            return '${(bytes / 1024).toStringAsFixed(1)} KB';
+          }
+          return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+        }
+
+        String formatTime(int ms) {
+          if (ms <= 0) return '';
+          final dt = DateTime.fromMillisecondsSinceEpoch(ms).toLocal();
+          String two(int v) => v.toString().padLeft(2, '0');
+          return '${dt.month}-${dt.day} ${two(dt.hour)}:${two(dt.minute)}';
+        }
+
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            Future<void> loadBundles(String hid) async {
+              setSheetState(() {
+                loading = true;
+                errorText = null;
+              });
+              try {
+                final res = await c.listHostBundles(hid);
+                final rawList = (res['bundles'] as List?) ?? const [];
+                setSheetState(() {
+                  baseDir = (res['baseDir'] ?? '').toString();
+                  totalBytes = (res['totalBytes'] as num?)?.toInt() ?? 0;
+                  bundles = rawList
+                      .whereType<Map>()
+                      .map((e) => Map<String, dynamic>.from(e))
+                      .toList();
+                  loading = false;
+                });
+              } catch (e) {
+                setSheetState(() {
+                  loading = false;
+                  errorText = '$e';
+                });
+              }
+            }
+
+            if (!initialized) {
+              initialized = true;
+              Future.microtask(() => loadBundles(selectedHostId));
+            }
+
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(sheetCtx).size.height * 0.82,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(height: 10),
+                    Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF3F3F46),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 14, 14, 8),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.folder_zip_outlined,
+                              color: Color(0xFF34D399), size: 20),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text(
+                              '上下文缓存文件管理',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (bundles.isNotEmpty && !loading)
+                            TextButton.icon(
+                              onPressed: () async {
+                                final ok = await showDialog<bool>(
+                                  context: sheetCtx,
+                                  builder: (dCtx) => AlertDialog(
+                                    backgroundColor: const Color(0xFF1C1C20),
+                                    title: const Text('清空全部缓存？',
+                                        style: TextStyle(
+                                            color: Colors.white, fontSize: 16)),
+                                    content: Text(
+                                      '将删除该主机上全部 ${bundles.length} 个上下文目录（共 ${formatBytes(totalBytes)}）。不影响原聊天记录。',
+                                      style: const TextStyle(
+                                          color: Color(0xFFA1A1AA),
+                                          fontSize: 13.5),
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () =>
+                                            Navigator.pop(dCtx, false),
+                                        child: const Text('取消'),
+                                      ),
+                                      TextButton(
+                                        onPressed: () =>
+                                            Navigator.pop(dCtx, true),
+                                        child: const Text('全部清空',
+                                            style: TextStyle(
+                                                color: Color(0xFFF87171))),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                if (ok == true) {
+                                  await c.deleteHostBundle(selectedHostId,
+                                      all: true);
+                                  _toast('已清空该主机上下文缓存');
+                                  await loadBundles(selectedHostId);
+                                }
+                              },
+                              icon: const Icon(Icons.delete_sweep_outlined,
+                                  size: 16, color: Color(0xFFF87171)),
+                              label: const Text('清空全部',
+                                  style: TextStyle(
+                                      color: Color(0xFFF87171), fontSize: 12.5)),
+                            ),
+                          IconButton(
+                            onPressed: () => loadBundles(selectedHostId),
+                            icon: const Icon(Icons.refresh_rounded,
+                                color: Color(0xFFA1A1AA), size: 19),
+                            tooltip: '刷新',
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (hosts.length > 1)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: hosts.map((h) {
+                              final sel = h.id == selectedHostId;
+                              return Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: ChoiceChip(
+                                  label: Text(
+                                    '${c.hostShortLabel(h.id)}${h.online ? '' : ' (离线)'}',
+                                    style: TextStyle(
+                                      color: sel
+                                          ? Colors.white
+                                          : const Color(0xFFA1A1AA),
+                                      fontSize: 12.5,
+                                    ),
+                                  ),
+                                  selected: sel,
+                                  selectedColor: const Color(0xFF2563EB),
+                                  backgroundColor: const Color(0xFF1F1F24),
+                                  side: BorderSide.none,
+                                  onSelected: (_) {
+                                    selectedHostId = h.id;
+                                    loadBundles(h.id);
+                                  },
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ),
+                      ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              baseDir.isEmpty
+                                  ? '~/.codex/context-bundles'
+                                  : baseDir,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  color: Color(0xFF71717A),
+                                  fontSize: 11.5,
+                                  fontFamily: 'monospace'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '${bundles.length} 项 · ${formatBytes(totalBytes)}',
+                            style: const TextStyle(
+                                color: Color(0xFF93C5FD),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(color: Color(0xFF232328), height: 1),
+                    Flexible(
+                      child: loading
+                          ? const Padding(
+                              padding: EdgeInsets.all(36),
+                              child: Center(
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Color(0xFF60A5FA)),
+                              ),
+                            )
+                          : errorText != null
+                              ? Padding(
+                                  padding: const EdgeInsets.all(24),
+                                  child: Text(
+                                    '读取失败：$errorText',
+                                    style: const TextStyle(
+                                        color: Color(0xFFF87171),
+                                        fontSize: 13),
+                                  ),
+                                )
+                              : bundles.isEmpty
+                                  ? const Padding(
+                                      padding: EdgeInsets.all(36),
+                                      child: Text(
+                                        '当前主机暂无落盘的上下文缓存文件',
+                                        style: TextStyle(
+                                            color: Color(0xFF71717A),
+                                            fontSize: 13.5),
+                                      ),
+                                    )
+                                  : ListView.separated(
+                                      shrinkWrap: true,
+                                      padding: const EdgeInsets.symmetric(
+                                          vertical: 6),
+                                      itemCount: bundles.length,
+                                      separatorBuilder: (_, __) =>
+                                          const Divider(
+                                              color: Color(0xFF232328),
+                                              height: 1),
+                                      itemBuilder: (_, idx) {
+                                        final b = bundles[idx];
+                                        final id = (b['id'] ?? '').toString();
+                                        final bytes =
+                                            (b['totalBytes'] as num?)
+                                                    ?.toInt() ??
+                                                0;
+                                        final fileCount =
+                                            (b['fileCount'] as num?)
+                                                    ?.toInt() ??
+                                                0;
+                                        final updatedAt =
+                                            (b['updatedAt'] as num?)
+                                                    ?.toInt() ??
+                                                0;
+                                        final files =
+                                            ((b['files'] as List?) ?? const [])
+                                                .map((e) => e.toString())
+                                                .toList();
+                                        return ListTile(
+                                          dense: true,
+                                          title: Text(
+                                            id,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w500),
+                                          ),
+                                          subtitle: Text(
+                                            '$fileCount 个文件 · ${formatBytes(bytes)} · ${formatTime(updatedAt)}'
+                                            '${files.isNotEmpty ? '\n${files.take(4).join(', ')}${files.length > 4 ? ' …' : ''}' : ''}',
+                                            style: const TextStyle(
+                                                color: Color(0xFF8E8E93),
+                                                fontSize: 11.5),
+                                          ),
+                                          trailing: IconButton(
+                                            icon: const Icon(
+                                                Icons.delete_outline_rounded,
+                                                color: Color(0xFFF87171),
+                                                size: 19),
+                                            tooltip: '删除此缓存',
+                                            onPressed: () async {
+                                              await c.deleteHostBundle(
+                                                  selectedHostId,
+                                                  id: id);
+                                              _toast('已删除 $id');
+                                              await loadBundles(selectedHostId);
+                                            },
+                                          ),
+                                        );
+                                      },
+                                    ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
         );
       },
     );

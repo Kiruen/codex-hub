@@ -329,5 +329,23 @@ void main() {
       expect(client.isThreadUnread(t), false);
       client.dispose();
     });
+
+    test('maxRelayFileMb clamps to [1, 50] and round-trips through config JSON', () async {
+      final client = CodexClient();
+      expect(client.maxRelayFileMb, 10);
+      await client.setMaxRelayFileMb(0);
+      expect(client.maxRelayFileMb, 1);
+      await client.setMaxRelayFileMb(99);
+      expect(client.maxRelayFileMb, 50);
+      await client.setMaxRelayFileMb(24);
+      expect(client.maxRelayFileMb, 24);
+
+      final exported = client.exportConfigJson();
+      final client2 = CodexClient();
+      await client2.importConfigJson(exported);
+      expect(client2.maxRelayFileMb, 24);
+      client.dispose();
+      client2.dispose();
+    });
   });
 }

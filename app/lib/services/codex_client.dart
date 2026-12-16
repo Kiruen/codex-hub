@@ -81,6 +81,7 @@ class CodexClient extends ChangeNotifier {
   static const _kExactTime = 'codex_exact_time_v1';
   static const _kModelUsage = 'codex_model_usage_v1';
   static const _kMentionUsage = 'codex_mention_usage_v1';
+  static const _kMaxRelayFileMb = 'codex_max_relay_file_mb_v1';
 
   List<String> directUrls = List<String>.from(kDefaultDirectEndpoints);
   String relayUrl = kDefaultRelayUrl;
@@ -91,6 +92,7 @@ class CodexClient extends ChangeNotifier {
   bool initialized = false;
   bool demoMode = const bool.fromEnvironment('CODEX_DEMO', defaultValue: false);
   bool exactTime = false;
+  int maxRelayFileMb = 10;
 
   final Map<String, CodexHost> hosts = {};
   final Map<String, ThreadMeta> threadMeta = {};
@@ -152,6 +154,15 @@ class CodexClient extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kExactTime, enabled);
+  }
+
+  Future<void> setMaxRelayFileMb(int mb) async {
+    final clamped = mb.clamp(1, 50);
+    if (maxRelayFileMb == clamped) return;
+    maxRelayFileMb = clamped;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_kMaxRelayFileMb, clamped);
   }
 
   void setDemoMode(bool enabled) {
@@ -408,6 +419,7 @@ class CodexClient extends ChangeNotifier {
         'relayUrl': relayUrl,
         'mode': mode.name,
         'exactTime': exactTime,
+        'maxRelayFileMb': maxRelayFileMb,
       },
       'meta': buildMetaPayload(),
     };
@@ -433,11 +445,15 @@ class CodexClient extends ChangeNotifier {
       if (settings['exactTime'] is bool) {
         exactTime = settings['exactTime'] as bool;
       }
+      if (settings['maxRelayFileMb'] is num) {
+        maxRelayFileMb = (settings['maxRelayFileMb'] as num).toInt().clamp(1, 50);
+      }
       final prefs = await SharedPreferences.getInstance();
       await prefs.setStringList(_kDirectUrls, directUrls);
       await prefs.setString(_kRelayUrl, relayUrl);
       await prefs.setString(_kMode, mode.name);
       await prefs.setBool(_kExactTime, exactTime);
+      await prefs.setInt(_kMaxRelayFileMb, maxRelayFileMb);
     }
     final meta = data['meta'];
     if (meta is Map) {
@@ -587,6 +603,7 @@ class CodexClient extends ChangeNotifier {
     }
     mode = ConnectionMode.fromString(prefs.getString(_kMode));
     exactTime = prefs.getBool(_kExactTime) ?? false;
+    maxRelayFileMb = (prefs.getInt(_kMaxRelayFileMb) ?? 10).clamp(1, 50);
     final usageRaw = prefs.getString(_kModelUsage);
     if (usageRaw != null && usageRaw.isNotEmpty) {
       try {
@@ -1596,6 +1613,24 @@ class CodexClient extends ChangeNotifier {
 
   /// Compiles @-mentioned threads (same-host OR cross-host!), ChatGPT conversations,
   /// files, skills, and projects into a rich prompt block that Codex natively understands.
+  Future<Map<String, dynamic>> listHostBundles(String hostId) async {
+    return request(hostId, 'context.bundle.list', {},
+        timeout: const Duration(seconds: 10));
+  }
+
+  Future<Map<String, dynamic>> deleteHostBundle(
+    String hostId, {
+    String? id,
+    bool all = false,
+  }) async {
+    return request(
+      hostId,
+      'context.bundle.delete',
+      {if (all) 'all': true else 'id': id ?? ''},
+      timeout: const Duration(seconds: 10),
+    );
+  }
+
   Future<String> compileMentionsPrompt({
     required String targetHostId,
     required String userText,
@@ -1617,7 +1652,52 @@ class CodexClient extends ChangeNotifier {
       if (kind == 'skill') {
         skillTags.add('\$$title');
       } else if (kind == 'file' && path.isNotEmpty) {
-        fileRefs.add({'name': title, 'path': path});
+        if (mHostId == targetHostId || mHostId.isEmpty) {
+          fileRefs.add({'name': title, 'path': path});
+        } else {
+          // Cross-host file relay: read from mHostId -> write to targetHostId context-bundles
+          try {
+            final src = await request(
+              mHostId,
+              'file.readBase64',
+              {'path': path, 'maxFileSizeMb': maxRelayFileMb},
+              timeout: const Duration(seconds: 20),
+            );
+            if (src['skipped'] == true) {
+              sections.add(
+                  '## Skipped Cross-Host File (${hostShortLabel(mHostId)}):\n- $title (${src['reason'] ?? "超过大小限制"})');
+            } else if ((src['dataBase64'] ?? '').toString().isNotEmpty) {
+              final dst = await request(
+                targetHostId,
+                'context.bundle',
+                {
+                  'title': title,
+                  'maxFileSizeMb': maxRelayFileMb,
+                  'inlineFiles': [
+                    {
+                      'name': src['name'] ?? title,
+                      'dataBase64': src['dataBase64'],
+                      'kind': 'file',
+                    }
+                  ],
+                },
+                timeout: const Duration(seconds: 20),
+              );
+              final dls = ((dst['downloadedAssets'] as List?) ?? const [])
+                  .whereType<Map>()
+                  .toList();
+              if (dls.isNotEmpty) {
+                fileRefs.add({
+                  'name': (dls.first['name'] ?? title).toString(),
+                  'path': (dls.first['path'] ?? '').toString(),
+                });
+              }
+            }
+          } catch (_) {
+            sections.add(
+                '## Cross-Host File (${hostShortLabel(mHostId)}):\n- $title ($path, 无法跨主机读取)');
+          }
+        }
       } else if (kind == 'project') {
         sections.add('## Referenced Project (${hostShortLabel(mHostId)}):\n- $title: $path');
       } else if (kind == 'chatgpt') {
@@ -1643,19 +1723,82 @@ class CodexClient extends ChangeNotifier {
                   'title': title,
                   'text': fullTranscript,
                   'chatgptAssets': assets,
+                  'maxFileSizeMb': maxRelayFileMb,
                 },
                 timeout: const Duration(seconds: 30),
               );
-              final tPath = (bundle['transcriptPath'] ?? '').toString();
-              if (tPath.isNotEmpty) {
-                assetLines.add('- Full transcript saved to file: $tPath');
-              }
-              final dls = ((bundle['downloadedAssets'] as List?) ?? const [])
+              final srcDls = ((bundle['downloadedAssets'] as List?) ?? const [])
                   .whereType<Map>()
                   .toList();
-              for (final a in dls) {
+              final srcSkipped = ((bundle['skippedAssets'] as List?) ?? const [])
+                  .whereType<Map>()
+                  .toList();
+
+              if (mHostId != targetHostId &&
+                  (fullTranscript.length > 4000 || srcDls.isNotEmpty)) {
+                // Relay downloaded ChatGPT assets from mHostId -> targetHostId
+                final inlineFiles = <Map<String, dynamic>>[];
+                for (final a in srcDls) {
+                  try {
+                    final r = await request(
+                      mHostId,
+                      'file.readBase64',
+                      {
+                        'path': a['path'],
+                        'maxFileSizeMb': maxRelayFileMb,
+                      },
+                      timeout: const Duration(seconds: 20),
+                    );
+                    if (r['skipped'] == true) {
+                      srcSkipped.add({
+                        'name': a['name'],
+                        'reason': r['reason'] ?? '超过 $maxRelayFileMb MB 限制',
+                      });
+                    } else if ((r['dataBase64'] ?? '').toString().isNotEmpty) {
+                      inlineFiles.add({
+                        'name': a['name'],
+                        'kind': a['kind'] ?? 'file',
+                        'dataBase64': r['dataBase64'],
+                      });
+                    }
+                  } catch (_) {}
+                }
+                final targetBundle = await request(
+                  targetHostId,
+                  'context.bundle',
+                  {
+                    'title': title,
+                    'text': fullTranscript,
+                    'inlineFiles': inlineFiles,
+                    'maxFileSizeMb': maxRelayFileMb,
+                  },
+                  timeout: const Duration(seconds: 30),
+                );
+                final tPath = (targetBundle['transcriptPath'] ?? '').toString();
+                if (tPath.isNotEmpty) {
+                  assetLines.add('- Full transcript saved to file: $tPath');
+                }
+                final targetDls =
+                    ((targetBundle['downloadedAssets'] as List?) ?? const [])
+                        .whereType<Map>()
+                        .toList();
+                for (final a in targetDls) {
+                  assetLines.add(
+                      '- [${a['kind'] ?? 'file'}] ${a['name']}: ${a['path']}');
+                }
+              } else {
+                final tPath = (bundle['transcriptPath'] ?? '').toString();
+                if (tPath.isNotEmpty) {
+                  assetLines.add('- Full transcript saved to file: $tPath');
+                }
+                for (final a in srcDls) {
+                  assetLines.add(
+                      '- [${a['kind'] ?? 'file'}] ${a['name']}: ${a['path']}');
+                }
+              }
+              for (final s in srcSkipped) {
                 assetLines.add(
-                    '- [${a['kind'] ?? 'file'}] ${a['name']}: ${a['path']}');
+                    '- [skipped] ${s['name']}: ${s['reason'] ?? "超过大小限制"}');
               }
             } catch (_) {}
           }

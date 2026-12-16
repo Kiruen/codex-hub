@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { hostname, homedir } from 'node:os';
 import { basename, extname, join, relative } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -1035,11 +1035,15 @@ async function handleRequest(method, params, source, clientWs) {
     const bundleDir = join(bundleRoot, bundleId);
     const title = String(params?.title || 'Referenced Context').trim();
     const fullText = String(params?.text || '');
+    const maxMb = Math.min(50, Math.max(1, Number(params?.maxFileSizeMb || 10)));
+    const maxBytes = maxMb * 1024 * 1024;
     const chatgptAssets = Array.isArray(params?.chatgptAssets) ? params.chatgptAssets : [];
+    const inlineFiles = Array.isArray(params?.inlineFiles) ? params.inlineFiles : [];
     const downloadedAssets = [];
+    const skippedAssets = [];
     let transcriptPath = '';
 
-    if (fullText.length > 4000 || chatgptAssets.length > 0) {
+    if (fullText.length > 4000 || chatgptAssets.length > 0 || inlineFiles.length > 0) {
       mkdirSync(bundleDir, { recursive: true });
     }
     if (fullText.length > 4000) {
@@ -1051,6 +1055,11 @@ async function handleRequest(method, params, source, clientWs) {
       if (!fid) continue;
       const dl = await chatgpt.downloadAsset(fid, bundleDir, asset?.name);
       if (dl) {
+        if (dl.size > maxBytes) {
+          try { rmSync(dl.path, { force: true }); } catch {}
+          skippedAssets.push({ name: dl.name, size: dl.size, reason: `超过 ${maxMb} MB 限制` });
+          continue;
+        }
         downloadedAssets.push({
           ...dl,
           kind: String(asset?.kind || 'file'),
@@ -1058,10 +1067,107 @@ async function handleRequest(method, params, source, clientWs) {
         });
       }
     }
+    for (const f of inlineFiles.slice(0, 8)) {
+      const rawName = String(f?.name || 'file.bin').replace(/[\\/:*?"<>|]/g, '_').trim();
+      const b64 = String(f?.dataBase64 || '');
+      if (!b64) continue;
+      const buf = Buffer.from(b64, 'base64');
+      if (buf.length > maxBytes) {
+        skippedAssets.push({ name: rawName, size: buf.length, reason: `超过 ${maxMb} MB 限制` });
+        continue;
+      }
+      const outPath = join(bundleDir, rawName);
+      writeFileSync(outPath, buf);
+      downloadedAssets.push({
+        path: outPath,
+        name: rawName,
+        size: buf.length,
+        kind: String(f?.kind || 'file'),
+        isImage: String(f?.kind || '') === 'image' || /\.(png|jpe?g|webp|gif)$/i.test(rawName),
+      });
+    }
     return {
+      bundleId,
       bundleDir: existsSync(bundleDir) ? bundleDir : '',
       transcriptPath,
       downloadedAssets,
+      skippedAssets,
+    };
+  }
+  if (method === 'context.bundle.list') {
+    const bundleRoot = join(codexHome, 'context-bundles');
+    if (!existsSync(bundleRoot)) return { bundles: [], totalBytes: 0 };
+    const entries = readdirSync(bundleRoot, { withFileTypes: true }).filter(
+      (d) => d.isDirectory() && /^bundle-[a-zA-Z0-9_-]+$/.test(d.name),
+    );
+    const bundles = [];
+    let grandTotal = 0;
+    for (const d of entries) {
+      const dirPath = join(bundleRoot, d.name);
+      try {
+        const st = statSync(dirPath);
+        const files = [];
+        let dirBytes = 0;
+        for (const f of readdirSync(dirPath, { withFileTypes: true })) {
+          if (!f.isFile()) continue;
+          const fst = statSync(join(dirPath, f.name));
+          dirBytes += fst.size;
+          files.push({ name: f.name, size: fst.size });
+        }
+        grandTotal += dirBytes;
+        bundles.push({
+          id: d.name,
+          path: dirPath,
+          createdAt: Math.floor(st.mtimeMs / 1000),
+          fileCount: files.length,
+          totalBytes: dirBytes,
+          files,
+        });
+      } catch {}
+    }
+    bundles.sort((a, b) => b.createdAt - a.createdAt);
+    return { bundles, totalBytes: grandTotal };
+  }
+  if (method === 'context.bundle.delete') {
+    const bundleRoot = join(codexHome, 'context-bundles');
+    if (!existsSync(bundleRoot)) return { deleted: 0 };
+    if (params?.all === true) {
+      let deleted = 0;
+      for (const d of readdirSync(bundleRoot, { withFileTypes: true })) {
+        if (d.isDirectory() && /^bundle-[a-zA-Z0-9_-]+$/.test(d.name)) {
+          rmSync(join(bundleRoot, d.name), { recursive: true, force: true });
+          deleted++;
+        }
+      }
+      return { deleted };
+    }
+    const id = String(params?.id || '').trim();
+    if (!/^bundle-[a-zA-Z0-9_-]+$/.test(id)) {
+      throw new Error('无效的 bundle ID');
+    }
+    const target = join(bundleRoot, id);
+    if (existsSync(target)) {
+      rmSync(target, { recursive: true, force: true });
+      return { deleted: 1, id };
+    }
+    return { deleted: 0, id };
+  }
+  if (method === 'file.readBase64') {
+    const rawPath = String(params?.path || '').trim();
+    const maxMb = Math.min(50, Math.max(1, Number(params?.maxFileSizeMb || 10)));
+    const maxBytes = maxMb * 1024 * 1024;
+    if (!rawPath || !existsSync(rawPath)) throw new Error('文件不存在');
+    const st = statSync(rawPath);
+    if (!st.isFile()) throw new Error('目标不是文件');
+    if (st.size > maxBytes) {
+      return { skipped: true, name: basename(rawPath), size: st.size, reason: `超过 ${maxMb} MB 限制` };
+    }
+    const buf = readFileSync(rawPath);
+    return {
+      skipped: false,
+      name: basename(rawPath),
+      size: buf.length,
+      dataBase64: buf.toString('base64'),
     };
   }
   if (method === 'quota.get') {
@@ -1619,7 +1725,32 @@ function connectRelay() {
   });
 }
 
+function pruneExpiredBundles(maxAgeDays = 7) {
+  try {
+    const baseDir = path.join(os.homedir(), '.codex', 'context-bundles');
+    if (!existsSync(baseDir)) return 0;
+    const cutoff = Date.now() - maxAgeDays * 24 * 3600 * 1000;
+    let removed = 0;
+    for (const entry of readdirSync(baseDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !/^bundle-[a-zA-Z0-9_-]+$/.test(entry.name)) continue;
+      const full = path.join(baseDir, entry.name);
+      try {
+        const st = statSync(full);
+        if (st.mtimeMs < cutoff) {
+          rmSync(full, { recursive: true, force: true });
+          removed++;
+        }
+      } catch {}
+    }
+    if (removed > 0) console.log(`[bundles] auto-pruned ${removed} expired bundle(s) older than ${maxAgeDays}d`);
+    return removed;
+  } catch {
+    return 0;
+  }
+}
+
 // Initial catalog build & timers
+pruneExpiredBundles(7);
 try {
   publishCatalog();
   console.log(`[init] loaded projects=${projectData.length}, threads=${latestThreads.size}`);

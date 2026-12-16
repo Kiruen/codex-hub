@@ -249,7 +249,7 @@ test('WS RPC: file.read reads existing README.md cleanly', async (t) => {
   }
 });
 
-test('WS RPC: context.bundle writes transcript.md for >4000 char context', async (t) => {
+test('WS RPC: context.bundle writes transcript.md, lists, and deletes cleanly', async (t) => {
   const ctx = await getLiveContext(t);
   if (!ctx) return;
   const { ws } = await openWs(ctx.WebSocket, ctx.token);
@@ -258,10 +258,23 @@ test('WS RPC: context.bundle writes transcript.md for >4000 char context', async
       title: 'Test Huge Context',
       text: 'Long content '.repeat(400),
       chatgptAssets: [],
+      inlineFiles: [
+        { name: 'hello.txt', kind: 'file', dataBase64: Buffer.from('hello world').toString('base64') },
+      ],
     });
     assert.equal(res.error, undefined);
+    assert.ok(res.result?.bundleId?.startsWith('bundle-'));
     assert.ok(res.result?.transcriptPath?.endsWith('transcript.md'));
     assert.ok(existsSync(res.result.transcriptPath));
+    assert.equal(res.result.downloadedAssets.length, 1);
+
+    const listRes = await rpc(ws, 'i-blist', 'context.bundle.list');
+    assert.equal(listRes.error, undefined);
+    assert.ok(listRes.result.bundles.some((b) => b.id === res.result.bundleId));
+
+    const delRes = await rpc(ws, 'i-bdel', 'context.bundle.delete', { id: res.result.bundleId });
+    assert.equal(delRes.error, undefined);
+    assert.equal(delRes.result.deleted, 1);
   } finally {
     ws.close();
   }
