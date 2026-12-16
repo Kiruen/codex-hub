@@ -17,6 +17,12 @@ A multi-host **Codex aggregation hub** with a persistent **Tailscale Direct conn
   - Relative time (`5m`) ↔ exact timestamp (`YYYY-MM-DD HH:mm:ss`) toggle + built-in **Demo Mode** for clean screenshots
 - **Windows Host Tray & Self-Healing**: Built-in dark web admin panel (`http://127.0.0.1:17880/`), system tray icon, startup toggle, and 15-second watchdog auto-recovery.
 
+## About ChatGPT Integration
+
+- **Cloud ChatGPT History & `@` Cross-References**: Codex Hub reads your ChatGPT cloud conversation list and history via your host's local `~/.codex/auth.json` OAuth session, allowing you to browse ChatGPT history natively and `@`-reference any ChatGPT conversation directly into Codex coding threads.
+- **Native ChatGPT Mode (`~/.codex/chatgpt-chats`)**: Because OpenAI's web `POST /backend-api/conversation` endpoint enforces Sentinel/anti-bot attestation (which Codex Hub strictly does **not** bypass), native in-app ChatGPT mode runs through the official `codex app-server` in an isolated `~/.codex/chatgpt-chats` workspace (reusing your existing subscription with zero 403 errors and no repo pollution).
+- **Pure ChatGPT Web**: One-tap **"Pure ChatGPT Web"** and **"Continue in Web"** buttons are provided to open `https://chatgpt.com` directly in an in-app browser tab whenever you want pure ChatGPT Web quota & sidebar sync.
+
 ## Architecture
 
 - `bridge/` — Node.js 24 dual-transport Codex Bridge (direct WS server + outbound relay tunnel + SQLite/RPC/media/file reader)

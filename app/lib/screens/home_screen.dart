@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../models/codex_models.dart';
 import '../services/codex_client.dart';
 import '../widgets/codex_spinner.dart';
@@ -442,36 +443,15 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         TextButton.icon(
                           onPressed: () {
-                            Navigator.pop(ctx);
-                            final now =
-                                DateTime.now().millisecondsSinceEpoch ~/ 1000;
-                            final draft = CodexThread(
-                              id: '',
-                              hostId: hostId,
-                              title: '新 ChatGPT 对话',
-                              preview: '',
-                              cwd: '',
-                              projectId: null,
-                              pinned: false,
-                              status: 'idle',
-                              updatedAt: now,
-                              createdAt: now,
-                            );
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => ChatScreen(
-                                  client: widget.client,
-                                  thread: draft,
-                                  initialAction: 'focus',
-                                  initialChatGptMode: true,
-                                ),
-                              ),
+                            launchUrl(
+                              Uri.parse('https://chatgpt.com/c/$convId'),
+                              mode: LaunchMode.inAppBrowserView,
                             );
                           },
-                          icon: const Icon(Icons.chat_bubble_outline_rounded,
-                              size: 15, color: Color(0xFF34D399)),
+                          icon: const Icon(Icons.open_in_browser_rounded,
+                              size: 16, color: Color(0xFF34D399)),
                           label: const Text(
-                            '新聊天',
+                            '网页继续',
                             style: TextStyle(
                                 color: Color(0xFF34D399), fontSize: 12.5),
                           ),
@@ -1360,6 +1340,20 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
               const Spacer(),
+              TextButton.icon(
+                onPressed: () {
+                  launchUrl(
+                    Uri.parse('https://chatgpt.com'),
+                    mode: LaunchMode.inAppBrowserView,
+                  );
+                },
+                icon: const Icon(Icons.open_in_browser_rounded,
+                    size: 15, color: Color(0xFF60A5FA)),
+                label: const Text(
+                  '纯 ChatGPT 网页',
+                  style: TextStyle(color: Color(0xFF60A5FA), fontSize: 12.5),
+                ),
+              ),
               if (onlineHost != null)
                 TextButton.icon(
                   onPressed: () {

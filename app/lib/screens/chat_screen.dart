@@ -552,60 +552,35 @@ class _ChatScreenState extends State<ChatScreen> {
                       })
                   .toList(),
             );
-      if (_isChatGptDraft) {
-        final res = await widget.client.sendChatGptDirect(
-          _activeHostId,
-          finalText,
-          conversationId: _chatGptConvId,
-          parentMessageId: _chatGptParentMsgId,
-          model: _selectedModel,
-          thinkingEffort: _selectedEffort,
-        );
-        final convId = (res['conversationId'] ?? '').toString();
-        final parentId = (res['parentMessageId'] ?? '').toString();
-        final reply = (res['reply'] ?? '').toString();
-        if (convId.isNotEmpty) _chatGptConvId = convId;
-        if (parentId.isNotEmpty) _chatGptParentMsgId = parentId;
-        if (mounted) {
-          setState(() {
-            _sending = false;
-            _status = 'idle';
-            if ((_title.isEmpty || _title == '新对话' || _title == '新 ChatGPT 对话') &&
-                rawText.isNotEmpty) {
-              _title = rawText.length > 36
-                  ? '${rawText.substring(0, 36)}…'
-                  : rawText;
-            }
-            if (reply.isNotEmpty) {
-              _items.add(ChatItem(
-                id: 'cg-reply-${DateTime.now().microsecondsSinceEpoch}',
-                kind: 'assistant',
-                text: reply,
-                status: 'completed',
-              ));
-            }
-          });
-          _scrollToLatest();
-        }
-      } else if (_isDraft) {
-        final res = await widget.client.startThread(
-          widget.thread.hostId,
-          widget.thread.cwd,
-          finalText,
-          attachments: atts,
-          model: _selectedModel,
-          reasoningEffort: _selectedEffort,
-        );
+      if (_isDraft) {
+        final res = _isChatGptDraft
+            ? await widget.client.startChatGptThread(
+                _activeHostId,
+                finalText,
+                attachments: atts,
+                model: _selectedModel,
+                reasoningEffort: _selectedEffort,
+              )
+            : await widget.client.startThread(
+                widget.thread.hostId,
+                widget.thread.cwd,
+                finalText,
+                attachments: atts,
+                model: _selectedModel,
+                reasoningEffort: _selectedEffort,
+              );
         final newId = (res['threadId'] ?? '').toString();
         if (newId.isNotEmpty) {
           _threadId = newId;
-          unawaited(widget.client.subscribeThread(widget.thread.hostId, newId));
+          unawaited(widget.client.subscribeThread(
+              _isChatGptDraft ? _activeHostId : widget.thread.hostId, newId));
         }
         if (mounted) {
           setState(() {
             _sending = false;
             _status = 'active';
-            if ((_title.isEmpty || _title == '新对话') && rawText.isNotEmpty) {
+            if ((_title.isEmpty || _title == '新对话' || _title == '新 ChatGPT 对话') &&
+                rawText.isNotEmpty) {
               _title = rawText.length > 36
                   ? '${rawText.substring(0, 36)}…'
                   : rawText;
@@ -2217,9 +2192,8 @@ class _ChatScreenState extends State<ChatScreen> {
   void _openModelEffortSheet() {
     _unfocus();
     HapticFeedback.lightImpact();
-    List<Map<String, dynamic>> liveModels = _isChatGptDraft
-        ? (widget.client.getCachedChatGptModels(_activeHostId) ?? [])
-        : (widget.client.getCachedHostModels(_activeHostId) ?? []);
+    List<Map<String, dynamic>> liveModels =
+        widget.client.getCachedHostModels(_activeHostId) ?? [];
     bool loadingModels = liveModels.isEmpty;
 
     String effortLabel(String e) {
@@ -2259,10 +2233,9 @@ class _ChatScreenState extends State<ChatScreen> {
         builder: (ctx, setModalState) {
           if (loadingModels) {
             loadingModels = false;
-            final fut = _isChatGptDraft
-                ? widget.client.fetchChatGptModels(_activeHostId)
-                : widget.client.fetchHostModels(_activeHostId);
-            fut.then((fetched) {
+            widget.client
+                .fetchHostModels(_activeHostId)
+                .then((fetched) {
               if (ctx.mounted) {
                 setModalState(() => liveModels = fetched);
               }

@@ -17,6 +17,12 @@
   - 简洁相对时间 ↔ 精确年月日时分秒一键切换，内置「演示模式」方便真机宣传截屏
 - **Windows 发送端托盘与自愈**：每台主机自带暗黑本地管理面板（`http://127.0.0.1:17880/`）、系统托盘图标、开机自启动开关与 15 秒断线自动拉起自愈守护。
 
+## 关于 ChatGPT 集成说明
+
+- **云端 ChatGPT 历史阅读与 `@` 跨端引用**：Codex Hub 通过主机本地已登录的 `~/.codex/auth.json` OAuth 会话读取云端 ChatGPT 对话列表与历史内容，支持在 App 内原生阅读，并可随时通过 `@` 引用到任意主机的 Codex 编程对话中。
+- **原生 ChatGPT 聊天模式（`~/.codex/chatgpt-chats`）**：由于 OpenAI 网页版发消息接口（`POST /backend-api/conversation`）存在 Sentinel 反机器人风控校验（本项目严格遵守规范，**不做任何风控绕过**），App 内原生 ChatGPT 聊天模式通过官方 `codex app-server` 在独立干净的 `~/.codex/chatgpt-chats` 工作区运行——零 403、不花额外 API 费用、不污染任何代码仓库，且完整支持流式输出、附件、语音、模型滑动条与 `@` 引用。
+- **纯 ChatGPT 网页直达**：主页 ChatGPT 视图与云端历史阅读器均提供一键**「纯 ChatGPT 网页」** / **「网页继续」**入口（应用内浏览器标签页直达 `https://chatgpt.com`），需要走纯 ChatGPT 网页额度并同步网页侧边栏历史时可一键切换。
+
 ## 目录结构
 
 - `bridge/`：Node.js 24 双通道 Codex Bridge（本地直连 WS + 中转隧道 + SQLite/RPC/媒体/文件读取）
