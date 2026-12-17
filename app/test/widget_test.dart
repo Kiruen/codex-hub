@@ -1,6 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:codex_mobile/main.dart';
+import 'package:vibe_hub/main.dart';
 
 void main() {
   testWidgets('CodexMobileApp renders Codex header',
@@ -13,7 +13,7 @@ void main() {
       'HomeScreen two-stage back press shows toast first and moves to background on second press',
       (WidgetTester tester) async {
     int moveToBgCalls = 0;
-    const channel = MethodChannel('com.capable.codex_mobile/app');
+    const channel = MethodChannel('com.capable.vibe_hub/app');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
       if (call.method == 'moveToBackground') {

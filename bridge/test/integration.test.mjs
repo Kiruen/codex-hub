@@ -243,7 +243,7 @@ test('WS RPC: file.read reads existing README.md cleanly', async (t) => {
     const res = await rpc(ws, 'i8', 'file.read', { path: readme });
     assert.equal(res.error, undefined);
     assert.equal(res.result.name, 'README.md');
-    assert.ok(res.result.content.includes('Codex Hub'));
+    assert.ok(res.result.content.includes('VibeHub'));
   } finally {
     ws.close();
   }

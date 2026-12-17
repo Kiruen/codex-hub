@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
- * Modular ChatGPT integration for Codex Hub Bridge.
+ * Modular ChatGPT integration for VibeHub Bridge.
  * - Reads OAuth token from ~/.codex/auth.json
  * - Lists & reads ChatGPT cloud conversations
  * - Provides a clean dedicated workspace (~/.codex/chatgpt-chats) for host-relayed

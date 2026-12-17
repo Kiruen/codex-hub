@@ -407,7 +407,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
               ),
               const SizedBox(height: 20),
-              _sectionTitle('关于 Codex Hub'),
+              _sectionTitle('关于 VibeHub'),
               _card(
                 children: [
                   ListTile(
@@ -423,7 +423,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const ListTile(
                     title: Text('版本',
                         style: TextStyle(color: Colors.white, fontSize: 14.5)),
-                    trailing: Text('Codex Hub v2.2.3',
+                    trailing: Text('VibeHub v2.3.0',
                         style: TextStyle(
                             color: Color(0xFF8E8E93), fontSize: 12.5)),
                   ),

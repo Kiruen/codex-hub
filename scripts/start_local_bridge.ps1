@@ -26,7 +26,7 @@ $envPath = Join-Path $bridgeDir '.env'
 
 # Stop existing local bridge if running
 Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
-    Where-Object { $_.CommandLine -like '*codex-mobile\bridge\index.mjs*' } |
+    Where-Object { $_.CommandLine -like '*codex-mobile\bridge\index.mjs*' -or $_.CommandLine -like '*vibe-hub\bridge\index.mjs*' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -EA SilentlyContinue }
 Start-Sleep -Milliseconds 300
 

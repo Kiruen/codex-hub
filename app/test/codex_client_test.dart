@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:codex_mobile/models/codex_models.dart';
-import 'package:codex_mobile/models/meta_models.dart';
-import 'package:codex_mobile/services/codex_client.dart';
-import 'package:codex_mobile/widgets/rich_markdown.dart';
+import 'package:vibe_hub/models/codex_models.dart';
+import 'package:vibe_hub/models/meta_models.dart';
+import 'package:vibe_hub/services/codex_client.dart';
+import 'package:vibe_hub/widgets/rich_markdown.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

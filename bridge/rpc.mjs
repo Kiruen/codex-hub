@@ -109,7 +109,7 @@ export class AppServer extends EventEmitter {
       await this.call(
         'initialize',
         {
-          clientInfo: { name: 'codex_mobile', title: 'Codex Mobile', version: '1.0.0' },
+          clientInfo: { name: 'vibe_hub', title: 'VibeHub', version: '2.3.0' },
           capabilities: { experimentalApi: true },
         },
         timeout,

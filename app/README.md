@@ -1,4 +1,4 @@
-# codex_mobile
+# VibeHub (vibe_hub)
 
 A new Flutter project.
 

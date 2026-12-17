@@ -51,7 +51,7 @@ class _CodexMobileAppState extends State<CodexMobileApp>
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Codex',
+      title: 'VibeHub',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,

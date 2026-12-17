@@ -18,7 +18,7 @@ try {
 }
 $apk = Join-Path $root 'app\build\app\outputs\flutter-apk\app-release.apk'
 if (Test-Path $apk) {
-    $out = Join-Path $root 'codex-mobile-release.apk'
+    $out = Join-Path $root 'vibe-hub-release.apk'
     Copy-Item -LiteralPath $apk -Destination $out -Force
     Write-Output "APK ready: $out ($([math]::Round((Get-Item $out).Length / 1MB, 2)) MB)"
 }

@@ -148,13 +148,13 @@ export function createEventBus({ codexHome, hostId, hostName, directPort = 17880
     }
 
     const event = {
-      schema: 'codex-hub.event.v1',
+      schema: 'vibe-hub.event.v1',
       seq: ++seq,
       id: `evt-${Date.now()}-${seq}`,
       type,
       ts: Date.now(),
       isoTime: new Date().toISOString(),
-      source: 'codex-hub',
+      source: 'vibe-hub',
       hostId,
       hostName,
       ...payload,
@@ -200,9 +200,9 @@ export function createEventBus({ codexHome, hostId, hostName, directPort = 17880
       'system.test',
       {
         threadId: 'test-event',
-        threadTitle: 'Codex Hub 事件总线测试',
+        threadTitle: 'VibeHub 事件总线测试',
         provider: 'system',
-        summary: '这是一条来自 Codex Hub 的测试事件，用于验证 CapClip / CapRecord 嗅探与 Webhook 联动。',
+        summary: '这是一条来自 VibeHub 的测试事件，用于验证 CapClip / CapRecord 嗅探与 Webhook 联动。',
       },
       { force: true },
     );
@@ -219,7 +219,7 @@ export function createEventBus({ codexHome, hostId, hostName, directPort = 17880
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
     });
-    res.write(`: connected to codex-hub event stream (${hostId})\n\n`);
+    res.write(`: connected to vibe-hub event stream (${hostId})\n\n`);
     sseClients.add(res);
     res.on('close', () => sseClients.delete(res));
   }

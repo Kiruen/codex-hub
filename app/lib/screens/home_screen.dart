@@ -21,7 +21,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   static const MethodChannel _appChannel =
-      MethodChannel('com.capable.codex_mobile/app');
+      MethodChannel('com.capable.vibe_hub/app');
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   DateTime? _lastBackPressAt;
   final TextEditingController _searchCtrl = TextEditingController();
@@ -885,7 +885,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                         size: 42, color: Color(0xFF3F3F46)),
                                     SizedBox(height: 12),
                                     Text(
-                                      'Codex Hub',
+                                      'VibeHub',
                                       style: TextStyle(
                                         color: Colors.white,
                                         fontSize: 18,

@@ -53,7 +53,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final Set<String> _expandedTools = {};
 
   static const MethodChannel _voiceChannel =
-      MethodChannel('com.capable.codex_mobile/voice');
+      MethodChannel('com.capable.vibe_hub/voice');
 
   bool _loading = true;
   bool _loadingOlder = false;

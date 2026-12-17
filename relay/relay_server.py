@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency Python 3.12 asyncio WebSocket + HTTP relay for Codex Mobile."""
+"""Zero-dependency Python 3.12 asyncio WebSocket + HTTP relay for VibeHub."""
 import asyncio
 import base64
 import hashlib

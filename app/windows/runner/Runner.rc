@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.capable" "\0"
-            VALUE "FileDescription", "codex_mobile" "\0"
+            VALUE "FileDescription", "VibeHub" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "codex_mobile" "\0"
+            VALUE "InternalName", "vibe_hub" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.capable. All rights reserved." "\0"
-            VALUE "OriginalFilename", "codex_mobile.exe" "\0"
-            VALUE "ProductName", "codex_mobile" "\0"
+            VALUE "OriginalFilename", "vibe_hub.exe" "\0"
+            VALUE "ProductName", "VibeHub" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

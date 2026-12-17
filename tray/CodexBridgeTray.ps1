@@ -137,7 +137,7 @@ $updateStatus = {
         $script:failCount = 0
         $relayTag = if ($json.relayConnected) { "中转在线" } else { "中转重连" }
         $itemStatus.Text = "$($json.hostName) · $($json.projects)项目/$($json.threads)对话 · $relayTag"
-        $tray.Text = "Codex Hub ($($json.hostName)) · $relayTag"
+        $tray.Text = "VibeHub ($($json.hostName)) · $relayTag"
         $tray.Icon = $iconOnline
     } catch {
         $script:failCount++
@@ -149,7 +149,7 @@ $updateStatus = {
             return
         }
         $itemStatus.Text = if ($script:userStopped) { "Bridge 已手动停止" } else { "Bridge 未运行（正在静默恢复）" }
-        $tray.Text = "Codex Hub · 未运行"
+        $tray.Text = "VibeHub · 未运行"
         $tray.Icon = $iconOffline
         if (-not $script:userStopped -and $script:failCount -ge 2) {
             $script:failCount = 0
