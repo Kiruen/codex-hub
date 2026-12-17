@@ -64,7 +64,7 @@ class _CodexMobileAppState extends State<CodexMobileApp>
         ),
         textSelectionTheme: const TextSelectionThemeData(
           cursorColor: Color(0xFF60A5FA),
-          selectionColor: Color(0x553B82F6),
+          selectionColor: Color(0x883B82F6),
           selectionHandleColor: Color(0xFF60A5FA),
         ),
         useMaterial3: true,

@@ -176,7 +176,8 @@ MarkdownStyleSheet codexMarkdownStyleSheet({double fontSize = 15.0}) {
     listBullet: TextStyle(color: const Color(0xFFA1A1AA), fontSize: fontSize),
     code: TextStyle(
       color: const Color(0xFFE5E5EA),
-      backgroundColor: const Color(0xFF1F1F23),
+      // Semi-transparent so TextSelection highlight underneath remains clearly visible
+      backgroundColor: const Color(0x2EFFFFFF),
       fontFamily: 'monospace',
       fontSize: fontSize - 1.5,
     ),
