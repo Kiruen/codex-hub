@@ -244,25 +244,33 @@ export function createAntigravityProvider() {
                 }
               } else {
                 const stepId = String(su.step_id || su.id || su.call_id || `agy-step-${++stepSeq}`);
+                const nested = (su[st] && typeof su[st] === 'object') ? su[st] : {};
                 const toolName = String(
-                  su.tool_name || su.name || su.command || su.title || st,
+                  su.tool_name || su.name || nested.tool_name || nested.name || st,
                 ).trim();
-                const detailRaw =
-                  su.output ||
-                  su.result ||
-                  su.text_delta ||
-                  su.text ||
-                  (su.command ? `$ ${su.command}` : '') ||
-                  (su.arguments ? (typeof su.arguments === 'string' ? su.arguments : JSON.stringify(su.arguments)) : '') ||
-                  (su.input ? (typeof su.input === 'string' ? su.input : JSON.stringify(su.input)) : '');
+                const cmdLine = String(
+                  su.command_line || su.command || nested.command_line || nested.command || nested.path || nested.query || '',
+                ).trim();
+                const outText = String(
+                  su.output || su.stdout || su.result || nested.output || nested.stdout || nested.result || su.text_delta || su.text || '',
+                ).trim();
+                const parts = [];
+                if (cmdLine) parts.push(`$ ${cmdLine}`);
+                if (outText) parts.push(outText);
+                if (!parts.length) {
+                  const argsRaw = su.arguments || su.input || nested.arguments || nested.input;
+                  if (argsRaw) {
+                    parts.push(typeof argsRaw === 'string' ? argsRaw : JSON.stringify(argsRaw, null, 2));
+                  }
+                }
                 const status =
                   su.status === 'COMPLETED' || su.status === 'SUCCESS' || su.done === true
                     ? 'completed'
                     : (su.status === 'FAILED' || su.status === 'ERROR' ? 'failed' : 'inProgress');
                 onToolStep?.({
                   stepId,
-                  title: toolName.slice(0, 80),
-                  detail: String(detailRaw || '').slice(0, 1200),
+                  title: cmdLine ? `${toolName} · ${cmdLine.slice(0, 50)}` : toolName.slice(0, 80),
+                  detail: parts.join('\n\n').slice(0, 2000),
                   status,
                 });
               }

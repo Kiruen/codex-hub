@@ -1101,17 +1101,35 @@ async function handleRequest(method, params, source, clientWs) {
     }
     if (!forkedId) throw new Error('创建对话分支失败：未返回新会话 ID');
 
-    // If forking from an earlier message in Codex history, truncate trailing turns on the NEW branch only
+    // If forking from a T3 thread, clone T3 history + overlays up to the forked message
+    const isT3Fork = String(threadId || '').startsWith('t3:');
     const origOverlays = threadProviderOverlays.get(threadId);
     const inOverlayIdx = origOverlays && itemId
       ? origOverlays.findIndex((x) => x.id === itemId)
       : -1;
 
-    if (inOverlayIdx >= 0) {
+    if (isT3Fork) {
+      const t3 = t3Store.readThread(threadId);
+      const combined = [...(t3?.items || []), ...(origOverlays || [])];
+      const cutIdx = itemId ? combined.findIndex((x) => x.id === itemId) : combined.length - 1;
+      const cloned = (cutIdx >= 0 ? combined.slice(0, cutIdx + 1) : combined).map((x) => ({ ...x }));
+      threadProviderOverlays.set(forkedId, cloned);
+      threadLastProvider.set(forkedId, 'antigravity');
+      threadOverlayMeta.set(forkedId, {
+        title: `[分支] ${(t3?.title || origMeta?.title || 'T3 对话').replace(/^\[分支\]\s*/, '')}`.slice(0, 150),
+        preview: cloned.at(-1)?.text?.slice(0, 350) || '',
+        cwd: t3?.cwd || origMeta?.cwd || '',
+        createdAt: Math.floor(Date.now() / 1000),
+        updatedAt: Math.floor(Date.now() / 1000),
+        provider: 'antigravity',
+      });
+      persistOverlaysSoon();
+    } else if (inOverlayIdx >= 0) {
       // Clone Antigravity overlays up to the forked message (inclusive)
       const cloned = origOverlays.slice(0, inOverlayIdx + 1).map((x) => ({ ...x }));
       threadProviderOverlays.set(forkedId, cloned);
       threadLastProvider.set(forkedId, 'antigravity');
+      persistOverlaysSoon();
     } else if (trailingTurns > 0) {
       try {
         await app.call('thread/rollback', { threadId: forkedId, numTurns: trailingTurns });
@@ -1619,6 +1637,7 @@ async function handleRequest(method, params, source, clientWs) {
               kind: 'tool',
               title: title || '工具调用',
               text: detail || '',
+              detail: detail || '',
               status: status || 'inProgress',
             };
             toolItems.set(stepId, tItem);
@@ -1627,7 +1646,10 @@ async function handleRequest(method, params, source, clientWs) {
             else overlays.push(tItem);
           } else {
             if (title) tItem.title = title;
-            if (detail) tItem.text = detail;
+            if (detail) {
+              tItem.text = detail;
+              tItem.detail = detail;
+            }
             tItem.status = status || tItem.status;
           }
           emitThreadEvent(threadId, { kind: 'item', item: { ...tItem } });
