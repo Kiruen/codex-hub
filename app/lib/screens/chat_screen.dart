@@ -2911,7 +2911,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               ? '$provBadge · ${(currentModelObj['name'] ?? _selectedModel)}'
               : (_selectedModel != null
                   ? '$provBadge · $_selectedModel'
-                  : '$provBadge · 默认模型 (${widget.client.hostShortLabel(_activeHostId)})');
+                  : '$provBadge · ${_resolveDefaultModelName(_selectedProvider)} (默认) (${widget.client.hostShortLabel(_activeHostId)})');
 
           // Build display list based on activeTab ('favorites' | 'codex' | 'antigravity')
           List<Map<String, dynamic>> displayModels;
@@ -3356,6 +3356,31 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
+  String _resolveDefaultModelName(String provider) {
+    final hostObj = widget.client.hosts[_activeHostId];
+    if (provider == 'codex' &&
+        hostObj != null &&
+        hostObj.defaultModel.isNotEmpty) {
+      return hostObj.defaultModel;
+    }
+    final cachedProvs = widget.client.getCachedHostProviders(_activeHostId);
+    if (cachedProvs != null) {
+      for (final p in cachedProvs) {
+        if ((p['id'] ?? '').toString() == provider) {
+          final dm = (p['defaultModel'] ?? '').toString();
+          if (dm.isNotEmpty) return dm;
+          final models = ((p['models'] as List?) ?? const []).whereType<Map>();
+          if (models.isNotEmpty) {
+            final first = models.first;
+            final slug = (first['slug'] ?? first['name'] ?? '').toString();
+            if (slug.isNotEmpty) return slug;
+          }
+        }
+      }
+    }
+    return provider == 'antigravity' ? 'gemini-4-neon' : 'gpt-5.4';
+  }
+
   Widget _buildComposer() {
     final canSend = _inputCtrl.text.trim().isNotEmpty ||
         _pendingAttachments.isNotEmpty ||
@@ -3380,18 +3405,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     String selectedModelPillText() {
       final parts = <String>[];
+      final isExplicitModel = _selectedModel != null;
       if (_selectedProvider == 'antigravity') {
         parts.add('Antigravity');
-        parts.add(_selectedModel ?? '默认模型');
+        parts.add(_selectedModel ?? _resolveDefaultModelName('antigravity'));
       } else {
         parts.add('Codex');
-        if (_selectedModel != null) {
-          parts.add(_selectedModel!);
-        } else if (hostDefaultModel.isNotEmpty) {
-          parts.add(hostDefaultModel);
-        } else {
-          parts.add('主机默认');
-        }
+        parts.add(_selectedModel ?? _resolveDefaultModelName('codex'));
       }
       final efRaw = _selectedEffort ??
           (_selectedProvider == 'codex' && hostDefaultEffort.isNotEmpty
@@ -3401,7 +3421,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         parts.add(effortLabel(efRaw));
       }
       final joined = parts.join(' · ');
-      return hasCustomModel ? joined : '$joined (默认)';
+      return isExplicitModel ? joined : '$joined (默认)';
     }
 
     return Column(
