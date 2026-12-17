@@ -613,10 +613,23 @@ async function snapshotThread(threadId) {
   if (String(threadId || '').startsWith('t3:')) {
     const t3 = t3Store.readThread(threadId);
     if (!t3) throw new Error('本机没有找到该 T3 会话');
+    const inferTs = (it) => {
+      if (typeof it?.createdAt === 'number' && it.createdAt > 0) return it.createdAt;
+      const m = String(it?.id || '').match(/(\d{13})/);
+      if (m) return Math.floor(Number(m[1]) / 1000);
+      return 0;
+    };
     const items = new Map(t3.items.map((it) => [it.id, it]));
     for (const ov of threadProviderOverlays.get(threadId) ?? []) {
-      items.set(ov.id, ov);
+      const ts = inferTs(ov);
+      items.set(ov.id, ts > 0 && !ov.createdAt ? { ...ov, createdAt: ts } : ov);
     }
+    const mergedItems = [...items.values()].sort((a, b) => {
+      const ta = inferTs(a);
+      const tb = inferTs(b);
+      if (ta && tb && ta !== tb) return ta - tb;
+      return 0;
+    });
     const fakeRow = { id: threadId, cwd: t3.cwd, title: t3.title };
     return {
       thread: {
@@ -630,7 +643,7 @@ async function snapshotThread(threadId) {
         provider: t3.provider || 'antigravity',
         model: t3.model || '',
         reasoningEffort: t3.reasoningEffort || '',
-        items: [...items.values()],
+        items: mergedItems,
         prompts: [],
         more: false,
         before: null,
