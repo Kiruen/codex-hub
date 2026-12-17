@@ -257,6 +257,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       setState(() {
         _title = snap.title;
         _status = snap.status;
+        if (_selectedModel == null &&
+            _selectedEffort == null &&
+            _selectedProvider == 'codex' &&
+            (snap.provider?.isNotEmpty == true || snap.model?.isNotEmpty == true)) {
+          if (snap.provider != null && snap.provider!.isNotEmpty) {
+            _selectedProvider = snap.provider!;
+          }
+          if (snap.model != null && snap.model!.isNotEmpty) {
+            _selectedModel = snap.model;
+          }
+          if (snap.reasoningEffort != null && snap.reasoningEffort!.isNotEmpty) {
+            _selectedEffort = snap.reasoningEffort;
+          }
+        }
         _items
           ..clear()
           ..addAll(snap.items);
@@ -326,6 +340,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         projectId: t['projectId']?.toString() ?? widget.thread.projectId,
         title: (t['title'] ?? _title).toString(),
         status: (t['status'] ?? _status).toString(),
+        provider: t['provider']?.toString(),
+        model: t['model']?.toString(),
+        reasoningEffort: t['reasoningEffort']?.toString(),
         items: items,
         prompts: prompts,
         more: t['more'] == true,

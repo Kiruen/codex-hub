@@ -46,6 +46,7 @@ export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata')
           t.default_provider,
           t.created_at,
           t.updated_at,
+          t.payload_json,
           p.title AS project_title,
           p.workspace_root AS workspace_root
         FROM orchestration_v2_projection_threads t
@@ -208,10 +209,27 @@ export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata')
       }
       timeline.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
       const items = timeline.map((x) => x.item);
+      let model = '';
+      let reasoningEffort = '';
+      try {
+        const tp = JSON.parse(row.payload_json || '{}');
+        const ms = tp?.modelSelection;
+        if (ms && typeof ms === 'object') {
+          model = String(ms.model || '').trim();
+          const opts = Array.isArray(ms.options) ? ms.options : [];
+          const efOpt = opts.find((o) =>
+            ['thought_level', 'reasoning_effort', 'effort'].includes(String(o?.id || '')),
+          );
+          if (efOpt?.value) reasoningEffort = String(efOpt.value).trim();
+        }
+      } catch {}
       return {
         id: `t3:${rawId}`,
         title: String(row.title || 'T3 对话').slice(0, 300),
         cwd: String(row.workspace_root || ''),
+        provider: String(row.default_provider || 'antigravity'),
+        model,
+        reasoningEffort,
         status: 'idle',
         items: items.slice(-120),
         prompts: [],

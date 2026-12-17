@@ -393,6 +393,9 @@ class ThreadSnapshotData {
   final String cwd;
   final String? projectId;
   final String status;
+  final String? provider;
+  final String? model;
+  final String? reasoningEffort;
   final List<ChatItem> items;
   final List<PromptRequest> prompts;
   final bool more;
@@ -405,6 +408,9 @@ class ThreadSnapshotData {
     required this.cwd,
     required this.projectId,
     required this.status,
+    this.provider,
+    this.model,
+    this.reasoningEffort,
     required this.items,
     this.prompts = const [],
     required this.more,
