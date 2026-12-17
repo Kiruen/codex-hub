@@ -13,6 +13,7 @@ export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata')
   const dbPath = join(t3UserDataDir, 'statev2.sqlite');
   let db = null;
   let listStmt = null;
+  let activeRunsStmt = null;
   let threadStmt = null;
   let msgsStmt = null;
 
@@ -38,6 +39,12 @@ export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata')
           AND t.thread_id NOT LIKE 'thread:subagent:%'
         ORDER BY t.updated_at DESC
         LIMIT 200
+      `);
+      activeRunsStmt = db.prepare(`
+        SELECT DISTINCT thread_id
+        FROM orchestration_v2_projection_runs
+        WHERE completed_at IS NULL
+          AND status IN ('running', 'queued', 'starting', 'in_progress')
       `);
       threadStmt = db.prepare(`
         SELECT
@@ -114,9 +121,19 @@ export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata')
     return existsSync(full) ? full : '';
   }
 
+  function getActiveThreadIds() {
+    if (!ensureDb()) return new Set();
+    try {
+      return new Set(activeRunsStmt.all().map((r) => String(r.thread_id || '')));
+    } catch {
+      return new Set();
+    }
+  }
+
   function listThreads() {
     if (!ensureDb()) return [];
     try {
+      const activeIds = getActiveThreadIds();
       const rows = listStmt.all();
       return rows.map((r) => ({
         id: `t3:${r.thread_id}`,
@@ -126,6 +143,7 @@ export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata')
         cwd: String(r.workspace_root || ''),
         projectTitle: String(r.project_title || ''),
         defaultProvider: String(r.default_provider || 'antigravity'),
+        status: activeIds.has(String(r.thread_id)) ? 'active' : 'idle',
         createdAt: toEpochSec(r.created_at),
         updatedAt: toEpochSec(r.updated_at),
       }));
@@ -223,6 +241,7 @@ export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata')
           if (efOpt?.value) reasoningEffort = String(efOpt.value).trim();
         }
       } catch {}
+      const activeIds = getActiveThreadIds();
       return {
         id: `t3:${rawId}`,
         title: String(row.title || 'T3 对话').slice(0, 300),
@@ -230,7 +249,7 @@ export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata')
         provider: String(row.default_provider || 'antigravity'),
         model,
         reasoningEffort,
-        status: 'idle',
+        status: activeIds.has(rawId) ? 'active' : 'idle',
         items: items.slice(-120),
         prompts: [],
         more: false,

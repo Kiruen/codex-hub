@@ -380,7 +380,7 @@ function buildCatalog() {
       cwd: t3t.cwd,
       projectId: resolveProjectId(fakeRow),
       pinned: pinnedThreadIds.has(t3t.id),
-      status: antigravity.isRunning(t3t.id) ? 'active' : 'idle',
+      status: t3t.status === 'active' || antigravity.isRunning(t3t.id) ? 'active' : 'idle',
       updatedAt: Math.max(t3t.updatedAt, Number(ovMeta?.updatedAt) || 0),
       createdAt: t3t.createdAt,
     });
@@ -499,7 +499,7 @@ async function snapshotThread(threadId) {
         cwd: t3.cwd,
         projectId: resolveProjectId(fakeRow),
         pinned: pinnedThreadIds.has(threadId),
-        status: antigravity.isRunning(threadId) ? 'active' : 'idle',
+        status: t3.status === 'active' || antigravity.isRunning(threadId) ? 'active' : 'idle',
         provider: t3.provider || 'antigravity',
         model: t3.model || '',
         reasoningEffort: t3.reasoningEffort || '',
