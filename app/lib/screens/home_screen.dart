@@ -1823,27 +1823,47 @@ class _HomeScreenState extends State<HomeScreen> {
                 children: [
                   Row(
                     children: [
-                      if (thread.id.startsWith('t3:')) ...[
-                        Container(
+                      Builder(builder: (_) {
+                        final isT3 = thread.id.startsWith('t3:');
+                        final isCg = !isT3 &&
+                            thread.cwd.toLowerCase().contains('chatgpt-chats');
+                        final label = isT3
+                            ? 'T3'
+                            : (isCg ? 'GPT' : 'Codex');
+                        final bg = isT3
+                            ? const Color(0xFF1E293B)
+                            : isCg
+                                ? const Color(0xFF064E3B)
+                                : const Color(0xFF1C1C21);
+                        final border = isT3
+                            ? const Color(0xFF38BDF8)
+                            : isCg
+                                ? const Color(0xFF34D399)
+                                : const Color(0xFF3F3F46);
+                        final fg = isT3
+                            ? const Color(0xFF7DD3FC)
+                            : isCg
+                                ? const Color(0xFF6EE7B7)
+                                : const Color(0xFFA1A1AA);
+                        return Container(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 5, vertical: 1),
                           margin: const EdgeInsets.only(right: 6),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF1E293B),
+                            color: bg,
                             borderRadius: BorderRadius.circular(5),
-                            border: Border.all(
-                                color: const Color(0xFF38BDF8), width: 0.6),
+                            border: Border.all(color: border, width: 0.6),
                           ),
-                          child: const Text(
-                            'T3',
+                          child: Text(
+                            label,
                             style: TextStyle(
-                              color: Color(0xFF7DD3FC),
-                              fontSize: 10,
+                              color: fg,
+                              fontSize: 9.5,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
-                        ),
-                      ],
+                        );
+                      }),
                       Expanded(
                         child: Text(
                           displayTitle,
