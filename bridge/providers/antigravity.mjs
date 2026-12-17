@@ -96,7 +96,7 @@ export function createAntigravityProvider() {
   }
 
   async function listModels(force = false) {
-    if (!force && cachedModels && Date.now() - cachedAt < 60_000) {
+    if (!force && cachedModels && Date.now() - cachedAt < 600_000) {
       return {
         available: isAvailable(),
         loggedIn: cachedLoggedIn,

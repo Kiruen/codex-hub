@@ -2087,6 +2087,7 @@ try {
 }
 
 app.ensure().catch((err) => console.error('[rpc] initial connect deferred:', err.message));
+antigravity.listModels().catch(() => {});
 connectRelay();
 
 const listTimer = setInterval(() => {

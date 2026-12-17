@@ -1058,6 +1058,10 @@ class CodexClient extends ChangeNotifier {
           if (link.isDirect || !hasDirect || !hosts.containsKey(parsed.id)) {
             hosts[parsed.id] = parsed;
           }
+          // Pre-warm providers & model list in background so model picker opens in 0ms
+          if (parsed.online && !_hostProvidersCache.containsKey(parsed.id)) {
+            unawaited(fetchHostProviders(parsed.id).catchError((_) => <Map<String, dynamic>>[]));
+          }
         }
       }
       _persistCache();
