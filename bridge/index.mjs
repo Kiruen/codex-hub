@@ -81,25 +81,29 @@ function loadPersistedOverlays() {
 }
 
 let overlaySaveTimer = null;
+function persistOverlaysNow() {
+  if (overlaySaveTimer) {
+    clearTimeout(overlaySaveTimer);
+    overlaySaveTimer = null;
+  }
+  try {
+    const overlaysObj = {};
+    for (const [tid, list] of threadProviderOverlays) {
+      if (Array.isArray(list) && list.length) {
+        overlaysObj[tid] = list.slice(-120);
+      }
+    }
+    const metaObj = {};
+    for (const [tid, m] of threadOverlayMeta) {
+      metaObj[tid] = m;
+    }
+    mkdirSync(codexHome, { recursive: true });
+    writeFileSync(overlayStorePath, JSON.stringify({ overlays: overlaysObj, meta: metaObj }));
+  } catch {}
+}
 function persistOverlaysSoon() {
   if (overlaySaveTimer) return;
-  overlaySaveTimer = setTimeout(() => {
-    overlaySaveTimer = null;
-    try {
-      const overlaysObj = {};
-      for (const [tid, list] of threadProviderOverlays) {
-        if (Array.isArray(list) && list.length) {
-          overlaysObj[tid] = list.slice(-120);
-        }
-      }
-      const metaObj = {};
-      for (const [tid, m] of threadOverlayMeta) {
-        metaObj[tid] = m;
-      }
-      mkdirSync(codexHome, { recursive: true });
-      writeFileSync(overlayStorePath, JSON.stringify({ overlays: overlaysObj, meta: metaObj }));
-    } catch {}
-  }, 250);
+  overlaySaveTimer = setTimeout(persistOverlaysNow, 250);
 }
 loadPersistedOverlays();
 const hostId = process.env.BRIDGE_ID || hostname().toLowerCase().replace(/[^a-z0-9_.-]/g, '-');
@@ -2324,9 +2328,18 @@ const cleanTimer = setInterval(() => {
   }
 }, 60_000);
 
+// Global process self-healing: prevent transient WS/SQLite/stream errors from crashing Bridge
+process.on('uncaughtException', (err) => {
+  console.error('[bridge][self-heal] uncaughtException:', err?.stack || err?.message || err);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[bridge][self-heal] unhandledRejection:', reason?.stack || reason?.message || reason);
+});
+
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
     stopping = true;
+    persistOverlaysNow();
     clearTimeout(relayReconnectTimer);
     clearTimeout(catalogTimer);
     clearInterval(liveTimer);

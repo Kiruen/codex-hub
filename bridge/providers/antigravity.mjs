@@ -11,6 +11,13 @@ const FALLBACK_MODELS = [
   { slug: 'claude-sonnet-5.5', name: 'Claude Sonnet 5.5', efforts: ['low', 'medium', 'high'] },
 ];
 
+export function isTransientAgyError(msg) {
+  const s = String(msg || '');
+  if (!s) return false;
+  if (/please sign in|authentication required|尚未登录/i.test(s)) return false;
+  return /econnreset|etimedout|econnrefused|socket hang up|network|timed out|timeout|429|502|503|504|rate limit|temporarily unavailable|overloaded/i.test(s);
+}
+
 export function extractStreamJsonText(ev) {
   if (!ev || typeof ev !== 'object') return { text: '', replace: false };
   // 0. Antigravity CLI native stream-json schema:
@@ -153,7 +160,27 @@ export function createAntigravityProvider() {
     };
   }
 
-  async function sendTurn({
+  async function sendTurn(opts) {
+    const maxAttempts = 2;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        return await sendTurnOnce(opts);
+      } catch (err) {
+        const msg = err?.message || String(err || '');
+        if (attempt < maxAttempts && isTransientAgyError(msg)) {
+          opts.onThinkingDelta?.(
+            `\n[自愈重试 ${attempt}/${maxAttempts - 1}] 检测到临时波动（${msg.slice(0, 80)}），2.5 秒后自动重试...\n`,
+            `[自愈重试 ${attempt}/${maxAttempts - 1}] 检测到临时波动，正在自动重试...`,
+          );
+          await new Promise((r) => setTimeout(r, 2500));
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  async function sendTurnOnce({
     threadId,
     cwd,
     model,

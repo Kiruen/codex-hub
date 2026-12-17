@@ -335,3 +335,13 @@ test('live bridge: /health, /api/accounts, 404, and WS auth/providers.list', asy
     }
   }
 });
+
+test('antigravity: isTransientAgyError classifies transient vs auth errors accurately', async () => {
+  const { isTransientAgyError } = await import('../providers/antigravity.mjs');
+  assert.equal(isTransientAgyError('ECONNRESET while streaming'), true);
+  assert.equal(isTransientAgyError('HTTP 503 Service Temporarily Unavailable'), true);
+  assert.equal(isTransientAgyError('rate limit exceeded (429)'), true);
+  assert.equal(isTransientAgyError('Please sign in first'), false);
+  assert.equal(isTransientAgyError('authentication required'), false);
+  assert.equal(isTransientAgyError(''), false);
+});
