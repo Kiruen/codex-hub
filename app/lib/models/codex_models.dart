@@ -312,6 +312,7 @@ class ChatItem {
   final List<ChatAttachment> attachments;
   final List<String> annotations;
   final List<FileDiffEntry> changes;
+  final int createdAt;
 
   const ChatItem({
     required this.id,
@@ -323,6 +324,7 @@ class ChatItem {
     this.attachments = const [],
     this.annotations = const [],
     this.changes = const [],
+    this.createdAt = 0,
   });
 
   bool get isStreaming => status == 'streaming';
@@ -335,6 +337,7 @@ class ChatItem {
     List<ChatAttachment>? attachments,
     List<String>? annotations,
     List<FileDiffEntry>? changes,
+    int? createdAt,
   }) {
     return ChatItem(
       id: id,
@@ -346,6 +349,7 @@ class ChatItem {
       attachments: attachments ?? this.attachments,
       annotations: annotations ?? this.annotations,
       changes: changes ?? this.changes,
+      createdAt: createdAt ?? this.createdAt,
     );
   }
 
@@ -382,6 +386,7 @@ class ChatItem {
       attachments: atts,
       annotations: anns,
       changes: chgs,
+      createdAt: (json['createdAt'] is num) ? (json['createdAt'] as num).toInt() : 0,
     );
   }
 }

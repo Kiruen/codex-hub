@@ -1650,6 +1650,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   ),
                 ),
               ),
+            if (item.createdAt > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 4, right: 6),
+                child: Text(
+                  _formatItemTime(item.createdAt),
+                  style: const TextStyle(
+                    color: Color(0xFF71717A),
+                    fontSize: 11,
+                  ),
+                ),
+              ),
           ],
         ),
       );
@@ -1928,12 +1939,37 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       tooltip: '更多',
                       onTap: () => _openAssistantMoreMenu(item),
                     ),
+                    if (item.createdAt > 0) ...[
+                      const Spacer(),
+                      Text(
+                        _formatItemTime(item.createdAt),
+                        style: const TextStyle(
+                          color: Color(0xFF71717A),
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
           ],
         ),
     );
+  }
+
+  String _formatItemTime(int unixSec) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(unixSec * 1000).toLocal();
+    final now = DateTime.now();
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    final ss = dt.second.toString().padLeft(2, '0');
+    final timePart = widget.client.exactTime ? '$hh:$mm:$ss' : '$hh:$mm';
+    if (dt.year == now.year && dt.month == now.month && dt.day == now.day) {
+      return timePart;
+    }
+    final mo = dt.month.toString().padLeft(2, '0');
+    final dd = dt.day.toString().padLeft(2, '0');
+    return '$mo-$dd $timePart';
   }
 
   Widget _msgMicroBtn({

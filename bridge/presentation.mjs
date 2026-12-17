@@ -297,6 +297,21 @@ export function toMobileItem(item, hint, onMediaPath) {
   const status = statusFor(item, hint);
   if (!value && !attachments.length && !annotations.length && status !== 'streaming') return null;
   const result = { id: item.id, kind, text: value, status };
+  const rawTs = item.completedAtMs ?? item.startedAtMs ?? item.createdAt ?? item.created_at ?? item.timestamp;
+  if (rawTs !== undefined && rawTs !== null) {
+    let sec = 0;
+    if (typeof rawTs === 'number' && Number.isFinite(rawTs)) {
+      sec = rawTs > 1e12 ? Math.floor(rawTs / 1000) : Math.floor(rawTs);
+    } else if (typeof rawTs === 'string' && rawTs.trim()) {
+      const n = Number(rawTs);
+      if (Number.isFinite(n) && n > 0) sec = n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+      else {
+        const parsed = Date.parse(rawTs);
+        if (Number.isFinite(parsed)) sec = Math.floor(parsed / 1000);
+      }
+    }
+    if (sec > 0) result.createdAt = sec;
+  }
   if (title && kind !== 'user' && kind !== 'assistant') result.title = clampText(title);
   if (detail) result.detail = clampText(detail);
   if (attachments.length) result.attachments = attachments;
