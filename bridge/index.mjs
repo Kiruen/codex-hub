@@ -54,7 +54,19 @@ function loadPersistedOverlays() {
     const raw = JSON.parse(readFileSync(overlayStorePath, 'utf8'));
     if (raw?.overlays && typeof raw.overlays === 'object') {
       for (const [tid, list] of Object.entries(raw.overlays)) {
-        if (Array.isArray(list) && list.length) threadProviderOverlays.set(tid, list);
+        if (Array.isArray(list) && list.length) {
+          // Sanitize orphaned inProgress items left behind if Bridge restarted mid-turn
+          const cleaned = list.map((item) => {
+            if (!item || typeof item !== 'object' || item.status !== 'inProgress') return item;
+            if (item.kind === 'assistant') {
+              return item.text
+                ? { ...item, status: 'completed' }
+                : { ...item, text: '（本轮执行因 Bridge 重启被中断，未收到最终回复）', status: 'failed' };
+            }
+            return { ...item, status: 'completed' };
+          });
+          threadProviderOverlays.set(tid, cleaned);
+        }
       }
     }
     if (raw?.meta && typeof raw.meta === 'object') {
@@ -1757,7 +1769,7 @@ async function handleRequest(method, params, source, clientWs) {
           let tItem = toolItems.get(stepId);
           if (!tItem) {
             tItem = {
-              id: `agy-tool-${stepId}`,
+              id: `agy-tool-${assistantItem.id}-${stepId}`,
               kind: 'tool',
               title: title || '工具调用',
               text: detail || '',
@@ -1776,6 +1788,7 @@ async function handleRequest(method, params, source, clientWs) {
             }
             tItem.status = status || tItem.status;
           }
+          persistOverlaysSoon();
           emitThreadEvent(threadId, { kind: 'item', item: { ...tItem } });
         },
         onDelta: (_delta, full) => {
@@ -1784,6 +1797,7 @@ async function handleRequest(method, params, source, clientWs) {
             emitThreadEvent(threadId, { kind: 'item', item: { ...thinkingItem } });
           }
           assistantItem.text = full;
+          persistOverlaysSoon();
           emitThreadEvent(threadId, { kind: 'item', item: { ...assistantItem } });
         },
         onComplete: (full) => {

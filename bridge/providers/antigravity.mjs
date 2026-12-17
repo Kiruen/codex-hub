@@ -229,7 +229,7 @@ export function createAntigravityProvider() {
           if (ev.event === 'step_update' && ev.step_update) {
             const su = ev.step_update;
             const st = String(su.step_type || '').toLowerCase();
-            if (st && st !== 'agent_response') {
+            if (st && st !== 'agent_response' && st !== 'user_input' && st !== 'system_message') {
               const isThinking =
                 st.includes('thought') ||
                 st.includes('think') ||
@@ -243,34 +243,107 @@ export function createAntigravityProvider() {
                   onThinkingDelta?.(td, fullThinking);
                 }
               } else {
-                const stepId = String(su.step_id || su.id || su.call_id || `agy-step-${++stepSeq}`);
+                const stepId = String(
+                  su.step_id ||
+                    su.id ||
+                    su.call_id ||
+                    (su.step_index !== undefined && su.step_index !== null
+                      ? `agy-step-${su.step_index}`
+                      : `agy-step-${++stepSeq}`),
+                );
+                const toolInfo = (su.tool_info && typeof su.tool_info === 'object') ? su.tool_info : {};
                 const nested = (su[st] && typeof su[st] === 'object') ? su[st] : {};
+                const params =
+                  (toolInfo.parameters && typeof toolInfo.parameters === 'object')
+                    ? toolInfo.parameters
+                    : ((su.parameters && typeof su.parameters === 'object') ? su.parameters : {});
                 const toolName = String(
-                  su.tool_name || su.name || nested.tool_name || nested.name || st,
+                  su.tool_name || toolInfo.name || su.name || nested.tool_name || nested.name || st,
                 ).trim();
-                const cmdLine = String(
-                  su.command_line || su.command || nested.command_line || nested.command || nested.path || nested.query || '',
+                const rawCmd = String(
+                  params.CommandLine ||
+                    params.command_line ||
+                    params.command ||
+                    su.command_line ||
+                    su.command ||
+                    nested.command_line ||
+                    nested.command ||
+                    '',
                 ).trim();
+                const rawPath = String(
+                  params.Path ||
+                    params.path ||
+                    params.TargetFile ||
+                    params.file_path ||
+                    nested.path ||
+                    '',
+                ).trim();
+                const rawQuery = String(
+                  params.query || params.Query || params.Pattern || nested.query || '',
+                ).trim();
+                const shortTarget = (() => {
+                  if (rawCmd) return rawCmd;
+                  if (rawPath) {
+                    const base = rawPath.split(/[\\/]/).filter(Boolean).pop() || rawPath;
+                    const range =
+                      params.StartLine || params.EndLine
+                        ? ` (L${params.StartLine ?? 1}${params.EndLine ? `-${params.EndLine}` : ''})`
+                        : '';
+                    return `${base}${range}`;
+                  }
+                  if (rawQuery) return rawQuery;
+                  return '';
+                })();
                 const outText = String(
-                  su.output || su.stdout || su.result || nested.output || nested.stdout || nested.result || su.text_delta || su.text || '',
+                  toolInfo.output ||
+                    toolInfo.result ||
+                    toolInfo.error ||
+                    su.output ||
+                    su.stdout ||
+                    su.result ||
+                    nested.output ||
+                    nested.stdout ||
+                    nested.result ||
+                    su.text_delta ||
+                    su.text ||
+                    '',
                 ).trim();
                 const parts = [];
-                if (cmdLine) parts.push(`$ ${cmdLine}`);
-                if (outText) parts.push(outText);
-                if (!parts.length) {
+                if (rawCmd) {
+                  parts.push(`$ ${rawCmd}`);
+                } else if (rawPath) {
+                  const range =
+                    params.StartLine || params.EndLine
+                      ? ` (L${params.StartLine ?? 1}${params.EndLine ? `-${params.EndLine}` : ''})`
+                      : '';
+                  parts.push(`文件: ${rawPath}${range}`);
+                }
+                const paramKeys = Object.keys(params);
+                if (paramKeys.length && !rawCmd) {
+                  try {
+                    parts.push('--- 参数 ---\n' + JSON.stringify(params, null, 2).slice(0, 3000));
+                  } catch {}
+                } else if (!parts.length) {
                   const argsRaw = su.arguments || su.input || nested.arguments || nested.input;
                   if (argsRaw) {
                     parts.push(typeof argsRaw === 'string' ? argsRaw : JSON.stringify(argsRaw, null, 2));
                   }
                 }
+                if (typeof su.duration_seconds === 'number' && Number.isFinite(su.duration_seconds)) {
+                  parts.push(`耗时: ${su.duration_seconds.toFixed(2)}s`);
+                }
+                if (outText) {
+                  parts.push(`--- 输出 ---\n${outText}`);
+                }
+                const stateUpper = String(su.state || su.status || '').toUpperCase();
                 const status =
-                  su.status === 'COMPLETED' || su.status === 'SUCCESS' || su.done === true
+                  stateUpper === 'DONE' || stateUpper === 'COMPLETED' || stateUpper === 'SUCCESS' || su.done === true
                     ? 'completed'
-                    : (su.status === 'FAILED' || su.status === 'ERROR' ? 'failed' : 'inProgress');
+                    : (stateUpper === 'FAILED' || stateUpper === 'ERROR' ? 'failed' : 'inProgress');
                 onToolStep?.({
                   stepId,
-                  title: cmdLine ? `${toolName} · ${cmdLine.slice(0, 50)}` : toolName.slice(0, 80),
-                  detail: parts.join('\n\n').slice(0, 2000),
+                  title: shortTarget ? `${toolName} · ${shortTarget.slice(0, 60)}` : toolName.slice(0, 80),
+                  detail: parts.join('\n\n').slice(0, 8000),
                   status,
                 });
               }
