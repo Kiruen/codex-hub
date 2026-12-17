@@ -312,13 +312,18 @@ class _ConnectionSheetState extends State<ConnectionSheet> {
         final c = widget.client;
         final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
-        return Container(
-          decoration: const BoxDecoration(
-            color: Color(0xFF141416),
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        final sysBottom = MediaQuery.of(context).padding.bottom;
+        return ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.88,
           ),
-          padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + bottomInset),
-          child: SingleChildScrollView(
+          child: Container(
+            decoration: const BoxDecoration(
+              color: Color(0xFF141416),
+              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+            ),
+            padding: EdgeInsets.fromLTRB(20, 12, 20, 28 + bottomInset + sysBottom),
+            child: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -643,6 +648,7 @@ class _ConnectionSheetState extends State<ConnectionSheet> {
                 ),
               ],
             ),
+          ),
           ),
         );
       },
