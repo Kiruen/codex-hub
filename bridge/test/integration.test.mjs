@@ -480,3 +480,20 @@ test('WS RPC & HTTP: Event Bus config, test emission, JSONL write & /api/events 
     ws.close();
   }
 });
+
+test('WS RPC: thread.read opens persisted overlay/Antigravity threads without thread/items/list error', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws, welcome } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const threads = welcome?.snapshot?.hosts?.[0]?.threads || [];
+    // Test opening top 5 most recent threads (covers T3, Antigravity overlay, and Codex threads)
+    for (const th of threads.slice(0, 5)) {
+      const res = await rpc(ws, `rd-${th.id}`, 'thread.read', { threadId: th.id });
+      assert.equal(res.error, undefined, `thread.read failed for ${th.title} (${th.id}): ${res.error}`);
+      assert.ok(Array.isArray(res.result?.thread?.items));
+    }
+  } finally {
+    ws.close();
+  }
+});

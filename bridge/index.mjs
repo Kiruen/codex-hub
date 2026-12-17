@@ -552,15 +552,21 @@ async function snapshotThread(threadId) {
   }
   const row = getRow(threadId);
   const records = page(threadId, Number.MAX_SAFE_INTEGER);
-  if (!records.items.length && !freshThreads.has(threadId)) {
-    await app.ensure();
-    const initial = await app.call('thread/items/list', { threadId, limit: pageSize, sortDirection: 'desc' });
-    Object.assign(records, page(threadId, Number.MAX_SAFE_INTEGER));
-    if (!records.items.length) {
-      records.items = (initial.data || [])
-        .reverse()
-        .map((entry) => toMobileItem(entry.item, undefined, allowMediaPath))
-        .filter(Boolean);
+  const hasOverlay =
+    threadProviderOverlays.has(threadId) || threadOverlayMeta.has(threadId);
+  if (!records.items.length && !freshThreads.has(threadId) && !hasOverlay) {
+    try {
+      await app.ensure();
+      const initial = await app.call('thread/items/list', { threadId, limit: pageSize, sortDirection: 'desc' });
+      Object.assign(records, page(threadId, Number.MAX_SAFE_INTEGER));
+      if (!records.items.length) {
+        records.items = (initial.data || [])
+          .reverse()
+          .map((entry) => toMobileItem(entry.item, undefined, allowMediaPath))
+          .filter(Boolean);
+      }
+    } catch {
+      // Newer codex app-server may return "thread/items/list is not supported yet" for empty/overlay threads
     }
   }
   const items = new Map(records.items.map((item) => [item.id, item]));
