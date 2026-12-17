@@ -377,13 +377,14 @@ String prepareSvgForDarkTheme(String svg) {
 // RichMarkdownView — Unified Drop-In Widget
 // ============================================================
 
-class RichMarkdownView extends StatelessWidget {
+class RichMarkdownView extends StatefulWidget {
   final String data;
   final double fontSize;
   final bool selectable;
   final bool isStreaming;
   final void Function(String text, String? href, String title)? onTapLink;
   final VoidCallback? onOpenWeb;
+  final void Function(String selectedText)? onQuoteSelection;
 
   const RichMarkdownView({
     super.key,
@@ -393,32 +394,73 @@ class RichMarkdownView extends StatelessWidget {
     this.isStreaming = false,
     this.onTapLink,
     this.onOpenWeb,
+    this.onQuoteSelection,
   });
 
   @override
+  State<RichMarkdownView> createState() => _RichMarkdownViewState();
+}
+
+class _RichMarkdownViewState extends State<RichMarkdownView> {
+  String _selectedText = '';
+
+  @override
   Widget build(BuildContext context) {
-    final text = isStreaming ? '$data▍' : data;
+    final text = widget.isStreaming ? '${widget.data}▍' : widget.data;
     final blocks = parseRichMarkdownBlocks(text);
     if (blocks.isEmpty) return const SizedBox.shrink();
 
-    // Fast path: single markdown block
+    Widget content;
     if (blocks.length == 1 && blocks.first.kind == RichBlockKind.markdown) {
-      return MarkdownBody(
+      content = MarkdownBody(
         data: blocks.first.text,
-        selectable: selectable,
-        styleSheet: codexMarkdownStyleSheet(fontSize: fontSize),
-        onTapLink: onTapLink,
+        selectable: false,
+        styleSheet: codexMarkdownStyleSheet(fontSize: widget.fontSize),
+        onTapLink: widget.onTapLink,
+      );
+    } else {
+      content = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (int i = 0; i < blocks.length; i++) ...[
+            if (i > 0) const SizedBox(height: 10),
+            _buildBlock(blocks[i]),
+          ],
+        ],
       );
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (int i = 0; i < blocks.length; i++) ...[
-          if (i > 0) const SizedBox(height: 10),
-          _buildBlock(blocks[i]),
-        ],
-      ],
+    if (!widget.selectable) return content;
+
+    return SelectionArea(
+      onSelectionChanged: (selected) {
+        _selectedText = selected?.plainText.trim() ?? '';
+      },
+      contextMenuBuilder: (ctx, selectableRegionState) {
+        final items =
+            List<ContextMenuButtonItem>.from(selectableRegionState.contextMenuButtonItems);
+        if (widget.onQuoteSelection != null && _selectedText.isNotEmpty) {
+          items.insert(
+            0,
+            ContextMenuButtonItem(
+              label: '引用',
+              onPressed: () {
+                final picked = _selectedText;
+                ContextMenuController.removeAny();
+                selectableRegionState.clearSelection();
+                if (picked.isNotEmpty) {
+                  widget.onQuoteSelection!(picked);
+                }
+              },
+            ),
+          );
+        }
+        return AdaptiveTextSelectionToolbar.buttonItems(
+          anchors: selectableRegionState.contextMenuAnchors,
+          buttonItems: items,
+        );
+      },
+      child: content,
     );
   }
 
@@ -427,21 +469,21 @@ class RichMarkdownView extends StatelessWidget {
       case RichBlockKind.markdown:
         return MarkdownBody(
           data: b.text,
-          selectable: selectable,
-          styleSheet: codexMarkdownStyleSheet(fontSize: fontSize),
-          onTapLink: onTapLink,
+          selectable: false,
+          styleSheet: codexMarkdownStyleSheet(fontSize: widget.fontSize),
+          onTapLink: widget.onTapLink,
         );
       case RichBlockKind.svg:
         return _NativeSvgCard(svgCode: b.text);
       case RichBlockKind.chart:
         return _NativeChartCard(
           payload: b.payload!,
-          onOpenWeb: onOpenWeb,
+          onOpenWeb: widget.onOpenWeb,
         );
       case RichBlockKind.slider:
         return _NativeSliderCard(
           payload: b.payload!,
-          onOpenWeb: onOpenWeb,
+          onOpenWeb: widget.onOpenWeb,
         );
     }
   }

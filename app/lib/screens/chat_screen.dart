@@ -1739,6 +1739,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               fontSize: 15.5,
               selectable: true,
               onTapLink: (text, href, title) => _handleMarkdownLink(text, href),
+              onQuoteSelection: (picked) {
+                HapticFeedback.selectionClick();
+                setState(() {
+                  _quotedReplyAuthor = '引用片段';
+                  _quotedReplyText = picked;
+                });
+                _focusNode.requestFocus();
+              },
             ),
             if (item.isStreaming)
               const Padding(

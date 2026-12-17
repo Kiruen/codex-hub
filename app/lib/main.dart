@@ -62,6 +62,11 @@ class _CodexMobileAppState extends State<CodexMobileApp>
           primary: Colors.white,
           secondary: Color(0xFFA5B4FC),
         ),
+        textSelectionTheme: const TextSelectionThemeData(
+          cursorColor: Color(0xFF60A5FA),
+          selectionColor: Color(0x553B82F6),
+          selectionHandleColor: Color(0xFF60A5FA),
+        ),
         useMaterial3: true,
         splashFactory: InkRipple.splashFactory,
       ),

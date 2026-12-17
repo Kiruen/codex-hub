@@ -592,6 +592,8 @@ async function snapshotThread(threadId) {
   const activePrompts = [...pendingPrompts.entries()]
     .filter(([, p]) => p.threadId === threadId)
     .map(([id, p]) => ({ id, method: p.method, params: p.params }));
+  const ovMeta = threadOverlayMeta.get(threadId);
+  const lastProv = threadLastProvider.get(threadId) || ovMeta?.provider || '';
   return {
     thread: {
       id: threadId,
@@ -601,6 +603,9 @@ async function snapshotThread(threadId) {
       projectId: resolveProjectId(row),
       pinned: pinnedThreadIds.has(threadId),
       status: row.archived ? 'archived' : isThreadActive(threadId) ? 'active' : 'idle',
+      ...(lastProv ? { provider: lastProv } : {}),
+      ...(ovMeta?.model ? { model: ovMeta.model } : {}),
+      ...(ovMeta?.reasoningEffort ? { reasoningEffort: ovMeta.reasoningEffort } : {}),
       items: [...items.values()],
       prompts: activePrompts,
       more: records.more,
@@ -1700,6 +1705,8 @@ async function handleRequest(method, params, source, clientWs) {
       createdAt: prevOvMeta?.createdAt || nowSec,
       updatedAt: nowSec,
       provider: 'antigravity',
+      model: params?.model ? String(params.model) : (prevOvMeta?.model || ''),
+      reasoningEffort: params?.reasoningEffort ? String(params.reasoningEffort) : (prevOvMeta?.reasoningEffort || ''),
     });
     persistOverlaysSoon();
     scheduleCatalog();
