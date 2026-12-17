@@ -295,6 +295,15 @@ class CodexClient extends ChangeNotifier {
     return ActiveTransport.disconnected;
   }
 
+  String? directHttpBaseForHost(String hostId) {
+    for (final l in _directLinks.values) {
+      if (l.hostId == hostId && l.key.isNotEmpty) {
+        return l.key.replaceAll(RegExp(r'/+$'), '');
+      }
+    }
+    return null;
+  }
+
   int? rttForHost(String hostId) {
     if (demoMode) return hostId == 'studio-pc' ? 8 : 14;
     for (final l in _directLinks.values) {
@@ -1057,9 +1066,22 @@ class CodexClient extends ChangeNotifier {
       if (_activeSubHostId != null &&
           _activeSubThreadId != null &&
           (link.isDirect ? link.hostId == _activeSubHostId : true)) {
-        unawaited(request(_activeSubHostId!, 'thread.subscribe',
-                {'threadId': _activeSubThreadId})
-            .catchError((_) => <String, dynamic>{}));
+        final subHost = _activeSubHostId!;
+        final subThread = _activeSubThreadId!;
+        unawaited(
+          request(subHost, 'thread.subscribe', {'threadId': subThread})
+              .then((res) {
+            if (res['thread'] is Map) {
+              final ev = <String, dynamic>{
+                'kind': 'resync',
+                'thread': Map<String, dynamic>.from(res['thread'] as Map),
+              };
+              for (final cb in List<ThreadEventHandler>.from(_eventListeners)) {
+                cb(subHost, subThread, ev);
+              }
+            }
+          }).catchError((_) {}),
+        );
       }
       return;
     }
@@ -1075,6 +1097,9 @@ class CodexClient extends ChangeNotifier {
           id: existing.id,
           name: (msg['hostName'] ?? existing.name).toString(),
           online: msg['online'] == true,
+          chatgptLoggedIn: existing.chatgptLoggedIn,
+          defaultModel: existing.defaultModel,
+          defaultReasoningEffort: existing.defaultReasoningEffort,
           projects: existing.projects,
           threads: existing.threads,
         );

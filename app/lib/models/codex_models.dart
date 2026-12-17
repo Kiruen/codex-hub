@@ -154,6 +154,8 @@ class CodexHost {
   final String name;
   final bool online;
   final bool chatgptLoggedIn;
+  final String defaultModel;
+  final String defaultReasoningEffort;
   final List<CodexProject> projects;
   final Map<String, CodexThread> threads;
 
@@ -162,6 +164,8 @@ class CodexHost {
     required this.name,
     required this.online,
     this.chatgptLoggedIn = false,
+    this.defaultModel = '',
+    this.defaultReasoningEffort = '',
     required this.projects,
     required this.threads,
   });
@@ -184,6 +188,8 @@ class CodexHost {
       name: (json['name'] ?? hostId).toString(),
       online: json['online'] == true,
       chatgptLoggedIn: json['chatgptLoggedIn'] == true,
+      defaultModel: (json['defaultModel'] ?? '').toString(),
+      defaultReasoningEffort: (json['defaultReasoningEffort'] ?? '').toString(),
       projects: projects,
       threads: threads,
     );
@@ -193,6 +199,9 @@ class CodexHost {
         'id': id,
         'name': name,
         'online': online,
+        'chatgptLoggedIn': chatgptLoggedIn,
+        'defaultModel': defaultModel,
+        'defaultReasoningEffort': defaultReasoningEffort,
         'projects': projects.map((p) => p.toJson()).toList(),
         'threads': threads.values.map((t) => t.toJson()).toList(),
       };

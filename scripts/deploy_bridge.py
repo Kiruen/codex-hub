@@ -42,6 +42,7 @@ def build_zip() -> bytes:
             "rpc.mjs",
             "presentation.mjs",
             "chatgpt.mjs",
+            "t3_store.mjs",
             "package.json",
             "providers/handoff.mjs",
             "providers/antigravity.mjs",

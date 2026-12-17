@@ -9,12 +9,30 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { AppServer, RpcError } from './rpc.mjs';
 import { boundDelta, guessMime, toMobileItem, visibleItemTypes } from './presentation.mjs';
 import { createChatGptModule } from './chatgpt.mjs';
+import { createT3Store } from './t3_store.mjs';
 import { buildContextHandoff } from './providers/handoff.mjs';
 import { createAntigravityProvider } from './providers/antigravity.mjs';
 
 const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
 const chatgpt = createChatGptModule(codexHome);
+const t3Store = createT3Store();
 const antigravity = createAntigravityProvider();
+
+function readCodexDefaults() {
+  try {
+    const cfgPath = join(codexHome, 'config.toml');
+    if (!existsSync(cfgPath)) return { defaultModel: '', defaultReasoningEffort: '' };
+    const raw = readFileSync(cfgPath, 'utf8');
+    const mModel = raw.match(/^\s*model\s*=\s*["']([^"']+)["']/m);
+    const mEffort = raw.match(/^\s*model_reasoning_effort\s*=\s*["']([^"']+)["']/m);
+    return {
+      defaultModel: mModel ? mModel[1].trim() : '',
+      defaultReasoningEffort: mEffort ? mEffort[1].trim() : '',
+    };
+  } catch {
+    return { defaultModel: '', defaultReasoningEffort: '' };
+  }
+}
 const threadLastProvider = new Map(); // threadId -> 'codex' | 'antigravity'
 const threadProviderOverlays = new Map(); // threadId -> ChatItem[]
 const threadOverlayMeta = new Map(); // threadId -> { title, preview, cwd, createdAt, updatedAt, provider }
@@ -349,11 +367,31 @@ function buildCatalog() {
       createdAt: Number(ovMeta.createdAt) || Math.floor(Date.now() / 1000),
     });
   }
+
+  // Include local T3 Code threads (read-only from ~/.t3/userdata/statev2.sqlite)
+  for (const t3t of t3Store.listThreads()) {
+    if (all.has(t3t.id)) continue;
+    const ovMeta = threadOverlayMeta.get(t3t.id);
+    const fakeRow = { id: t3t.id, cwd: t3t.cwd, title: t3t.title };
+    all.set(t3t.id, {
+      id: t3t.id,
+      hostId,
+      title: t3t.title,
+      preview: (ovMeta?.preview || t3t.preview || '').slice(0, 350),
+      cwd: t3t.cwd,
+      projectId: resolveProjectId(fakeRow),
+      pinned: pinnedThreadIds.has(t3t.id),
+      status: antigravity.isRunning(t3t.id) ? 'active' : 'idle',
+      updatedAt: Math.max(t3t.updatedAt, Number(ovMeta?.updatedAt) || 0),
+      createdAt: t3t.createdAt,
+    });
+  }
   return { projects, all };
 }
 
 function buildDirectSnapshot() {
   const { projects, all } = buildCatalog();
+  const defs = readCodexDefaults();
   return {
     type: 'snapshot',
     hosts: [
@@ -362,6 +400,8 @@ function buildDirectSnapshot() {
         name: hostName,
         online: true,
         chatgptLoggedIn: Boolean(chatgpt.readToken()),
+        defaultModel: defs.defaultModel,
+        defaultReasoningEffort: defs.defaultReasoningEffort,
         projects,
         threads: [...all.values()],
       },
@@ -444,6 +484,30 @@ function page(threadId, before) {
 }
 
 async function snapshotThread(threadId) {
+  if (String(threadId || '').startsWith('t3:')) {
+    const t3 = t3Store.readThread(threadId);
+    if (!t3) throw new Error('本机没有找到该 T3 会话');
+    const items = new Map(t3.items.map((it) => [it.id, it]));
+    for (const ov of threadProviderOverlays.get(threadId) ?? []) {
+      items.set(ov.id, ov);
+    }
+    const fakeRow = { id: threadId, cwd: t3.cwd, title: t3.title };
+    return {
+      thread: {
+        id: threadId,
+        hostId,
+        title: t3.title,
+        cwd: t3.cwd,
+        projectId: resolveProjectId(fakeRow),
+        pinned: pinnedThreadIds.has(threadId),
+        status: antigravity.isRunning(threadId) ? 'active' : 'idle',
+        items: [...items.values()],
+        prompts: [],
+        more: false,
+        before: null,
+      },
+    };
+  }
   const row = getRow(threadId);
   const records = page(threadId, Number.MAX_SAFE_INTEGER);
   if (!records.items.length && !freshThreads.has(threadId)) {
@@ -1345,13 +1409,18 @@ async function handleRequest(method, params, source, clientWs) {
       } catch {}
     }
     const agyInfo = await antigravity.listModels(force);
+    const codexDefaults = readCodexDefaults();
     return {
+      defaultModel: codexDefaults.defaultModel,
+      defaultReasoningEffort: codexDefaults.defaultReasoningEffort,
       providers: [
         {
           id: 'codex',
           name: 'Codex',
           available: true,
           loggedIn: true,
+          defaultModel: codexDefaults.defaultModel,
+          defaultReasoningEffort: codexDefaults.defaultReasoningEffort,
           models: codexModels,
         },
         {
@@ -1413,7 +1482,9 @@ async function handleRequest(method, params, source, clientWs) {
     throw new Error('操作不受支持: ' + method);
   }
 
-  const targetProvider = String(params?.provider || 'codex').trim().toLowerCase();
+  const targetProvider = String(
+    params?.provider || (String(threadId || '').startsWith('t3:') ? 'antigravity' : 'codex'),
+  ).trim().toLowerCase();
   if ((method === 'thread.send' || method === 'thread.start') && targetProvider === 'antigravity') {
     if (method === 'thread.start' && !threadId) {
       await app.ensure();
@@ -1438,14 +1509,15 @@ async function handleRequest(method, params, source, clientWs) {
 
     let handoffContext = '';
     if (method === 'thread.send' && prevProvider !== 'antigravity') {
-      const snap = await snapshotThread(threadId).catch(() => ({ title: '', items: [] }));
-      const combinedItems = [...(snap.items || []), ...overlays];
+      const snap = await snapshotThread(threadId).catch(() => ({ thread: { title: '', items: [] } }));
+      const snapThread = snap.thread || snap;
+      const combinedItems = [...(snapThread.items || []), ...overlays];
       const threadMeta = latestThreads.get(threadId);
       handoffContext = buildContextHandoff({
-        fromProvider: prevProvider,
+        fromProvider: String(threadId || '').startsWith('t3:') ? 't3' : prevProvider,
         toProvider: 'antigravity',
-        threadTitle: snap.title || threadMeta?.title || '',
-        cwd: threadMeta?.cwd || params?.cwd || '',
+        threadTitle: snapThread.title || threadMeta?.title || '',
+        cwd: snapThread.cwd || threadMeta?.cwd || params?.cwd || '',
         items: combinedItems,
       });
       const handoffItem = {
@@ -1810,6 +1882,27 @@ refresh();refreshAccounts(false);setInterval(refresh,3000);
 </script></body></html>`;
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(html);
+    return;
+  }
+  if (url.pathname === '/t3-html') {
+    const token = extractToken(req);
+    if (!safeEqual(token, accessToken)) {
+      res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Unauthorized');
+      return;
+    }
+    const attId = url.searchParams.get('id') || '';
+    const htmlPath = t3Store.getHtmlAttachmentPath(attId);
+    if (!htmlPath) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('HTML render not found');
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'private, max-age=300',
+    });
+    res.end(readFileSync(htmlPath));
     return;
   }
   res.writeHead(404);

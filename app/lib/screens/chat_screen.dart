@@ -35,11 +35,15 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final ScrollController _scrollCtrl = ScrollController();
   final TextEditingController _inputCtrl = TextEditingController();
   final FocusNode _focusNode = FocusNode();
   final ImagePicker _imagePicker = ImagePicker();
+  Timer? _livenessTimer;
+  DateTime _lastEventAt = DateTime.now();
+  DateTime? _activeSince;
+  bool _resyncing = false;
 
   final List<ChatItem> _items = [];
   final List<PromptRequest> _prompts = [];
@@ -97,6 +101,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _threadId = widget.thread.id;
     _isChatGptDraft = widget.initialChatGptMode;
     _activeHostId = _isChatGptDraft
@@ -106,8 +111,22 @@ class _ChatScreenState extends State<ChatScreen> {
         : widget.thread.hostId;
     _title = widget.thread.title;
     _status = widget.thread.status;
+    if (_status == 'active') _activeSince = DateTime.now();
     widget.client.addThreadEventListener(_onThreadEvent);
     _scrollCtrl.addListener(_onScroll);
+    _livenessTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (!mounted || _threadId.isEmpty) return;
+      if (_status == 'active') {
+        _activeSince ??= DateTime.now();
+        // Auto-resync silently if no event arrived for >6s while active (eliminates freeze/missed WS packets)
+        if (DateTime.now().difference(_lastEventAt).inSeconds >= 6) {
+          unawaited(_silentResync());
+        }
+        setState(() {}); // refresh live elapsed timer
+      } else {
+        _activeSince = null;
+      }
+    });
     if (_isDraft) {
       _loading = false;
       final action = widget.initialAction;
@@ -139,7 +158,59 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _threadId.isNotEmpty) {
+      unawaited(_silentResync());
+    }
+  }
+
+  Future<void> _silentResync() async {
+    if (_resyncing || _threadId.isEmpty || !mounted) return;
+    _resyncing = true;
+    try {
+      final snap = await widget.client
+          .subscribeThread(widget.thread.hostId, _threadId);
+      if (!mounted) return;
+      _applyResyncSnapshot(snap);
+    } catch (_) {
+    } finally {
+      _resyncing = false;
+    }
+  }
+
+  void _applyResyncSnapshot(ThreadSnapshotData snap) {
+    _lastEventAt = DateTime.now();
+    setState(() {
+      _title = snap.title;
+      _status = snap.status;
+      if (_status == 'active') {
+        _activeSince ??= DateTime.now();
+      } else {
+        _activeSince = null;
+      }
+      // Preserve any local optimistic user bubble if server hasn't echoed it yet
+      final pendingLocal =
+          _items.where((e) => e.id.startsWith('local-')).toList();
+      _items
+        ..clear()
+        ..addAll(snap.items);
+      for (final loc in pendingLocal) {
+        if (!_items.any((e) => e.kind == 'user' && e.text == loc.text)) {
+          _items.add(loc);
+        }
+      }
+      _prompts
+        ..clear()
+        ..addAll(snap.prompts);
+      _hasMore = snap.more;
+      _beforeOrdinal = snap.before;
+    });
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _livenessTimer?.cancel();
     widget.client.removeThreadEventListener(_onThreadEvent);
     if (_threadId.isNotEmpty) {
       unawaited(widget.client.unsubscribeThread(widget.thread.hostId, _threadId));
@@ -234,12 +305,46 @@ class _ChatScreenState extends State<ChatScreen> {
   void _onThreadEvent(
       String hostId, String threadId, Map<String, dynamic> event) {
     if (_threadId.isEmpty || threadId != _threadId) return;
+    _lastEventAt = DateTime.now();
     final kind = event['kind'];
+
+    if (kind == 'resync' && event['thread'] is Map) {
+      if (!mounted) return;
+      final t = Map<String, dynamic>.from(event['thread'] as Map);
+      final items = ((t['items'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => ChatItem.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+      final prompts = ((t['prompts'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => PromptRequest.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+      _applyResyncSnapshot(ThreadSnapshotData(
+        hostId: hostId,
+        threadId: (t['id'] ?? _threadId).toString(),
+        cwd: (t['cwd'] ?? widget.thread.cwd).toString(),
+        projectId: t['projectId']?.toString() ?? widget.thread.projectId,
+        title: (t['title'] ?? _title).toString(),
+        status: (t['status'] ?? _status).toString(),
+        items: items,
+        prompts: prompts,
+        more: t['more'] == true,
+        before: (t['before'] is num) ? (t['before'] as num).toInt() : null,
+      ));
+      return;
+    }
 
     if (kind == 'status') {
       final next = (event['status'] ?? 'idle').toString();
       if (mounted && next != _status) {
-        setState(() => _status = next);
+        setState(() {
+          _status = next;
+          if (next == 'active') {
+            _activeSince ??= DateTime.now();
+          } else {
+            _activeSince = null;
+          }
+        });
       }
       return;
     }
@@ -1423,7 +1528,7 @@ class _ChatScreenState extends State<ChatScreen> {
     if (item.kind == 'tool' || item.kind == 'reasoning') {
       final expanded = _expandedTools.contains(item.id);
       final isReasoning = item.kind == 'reasoning';
-      final hasBody = (isReasoning && item.text.isNotEmpty) ||
+      final hasBody = (isReasoning && item.text.trim().isNotEmpty) ||
           (item.detail?.isNotEmpty ?? false);
       final header = isReasoning
           ? (item.isStreaming ? '正在思考…' : '思考过程')
@@ -1433,7 +1538,7 @@ class _ChatScreenState extends State<ChatScreen> {
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: GestureDetector(
           onTap: () {
-            if (item.changes.isNotEmpty) {
+            if (item.changes.isNotEmpty || (isReasoning && item.text.trim().isNotEmpty)) {
               setState(() {
                 if (expanded) {
                   _expandedTools.remove(item.id);
@@ -1451,7 +1556,12 @@ class _ChatScreenState extends State<ChatScreen> {
             decoration: BoxDecoration(
               color: const Color(0xFF121214),
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFF232327), width: 0.8),
+              border: Border.all(
+                color: isReasoning && item.isStreaming
+                    ? const Color(0xFF3B82F6).withValues(alpha: 0.45)
+                    : const Color(0xFF232327),
+                width: 0.8,
+              ),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1471,7 +1581,9 @@ class _ChatScreenState extends State<ChatScreen> {
                         size: 14,
                         color: item.status == 'failed'
                             ? const Color(0xFFF87171)
-                            : const Color(0xFF8E8E93),
+                            : isReasoning
+                                ? const Color(0xFFA5B4FC)
+                                : const Color(0xFF8E8E93),
                       ),
                     const SizedBox(width: 8),
                     Expanded(
@@ -1486,6 +1598,15 @@ class _ChatScreenState extends State<ChatScreen> {
                         ),
                       ),
                     ),
+                    if (isReasoning && item.text.trim().isNotEmpty)
+                      GestureDetector(
+                        onTap: () => _openToolDetailSheet(item, header),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 4),
+                          child: Icon(Icons.open_in_full_rounded,
+                              size: 13, color: Color(0xFF71717A)),
+                        ),
+                      ),
                     if (hasBody)
                       Icon(
                         expanded
@@ -1496,6 +1617,22 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                   ],
                 ),
+                // Always display thinking content inline (4-line preview by default, full when streaming or expanded)
+                if (isReasoning && item.text.trim().isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    item.text.trim(),
+                    maxLines: (expanded || item.isStreaming) ? null : 4,
+                    overflow: (expanded || item.isStreaming)
+                        ? TextOverflow.visible
+                        : TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xFFA1A1AA),
+                      fontSize: 12.5,
+                      height: 1.48,
+                    ),
+                  ),
+                ],
                 if (expanded && item.changes.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   ...List.generate(item.changes.length, (ci) {
@@ -2039,6 +2176,25 @@ class _ChatScreenState extends State<ChatScreen> {
     if (href == null || href.trim().isEmpty) return;
     final link = href.trim();
     HapticFeedback.lightImpact();
+
+    // 0. T3 interactive HTML render card -> open in-app Chrome Custom Tab
+    if (link.startsWith('t3-html://')) {
+      final attId = link.substring('t3-html://'.length).trim();
+      final base = widget.client.directHttpBaseForHost(_activeHostId);
+      if (attId.isEmpty || base == null || base.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('当前主机未建立直连，暂无法打开交互式 HTML 图表')),
+          );
+        }
+        return;
+      }
+      final uri = Uri.parse(
+        '$base/t3-html?id=${Uri.encodeQueryComponent(attId)}&token=${Uri.encodeQueryComponent(widget.client.token)}',
+      );
+      await launchUrl(uri, mode: LaunchMode.inAppBrowserView);
+      return;
+    }
 
     // 1. Web URL -> open in system browser
     if (link.startsWith('http://') ||
@@ -3179,22 +3335,14 @@ class _ChatScreenState extends State<ChatScreen> {
     final canSend = _inputCtrl.text.trim().isNotEmpty ||
         _pendingAttachments.isNotEmpty ||
         _pendingMentions.isNotEmpty;
+    final hostObj = widget.client.hosts[_activeHostId];
+    final hostDefaultModel = hostObj?.defaultModel ?? '';
+    final hostDefaultEffort = hostObj?.defaultReasoningEffort ?? '';
     final hasCustomModel = _selectedModel != null ||
         _selectedEffort != null ||
         _selectedProvider != 'codex';
 
-    String selectedModelPillText() {
-      final parts = <String>[];
-      if (_selectedProvider == 'antigravity') {
-        parts.add('Antigravity');
-      }
-      if (_selectedModel != null) {
-        parts.add(_selectedModel!);
-      } else if (_selectedProvider == 'antigravity') {
-        parts.add('默认模型');
-      }
-      if (_selectedEffort != null) {
-        final ef = switch (_selectedEffort) {
+    String effortLabel(String raw) => switch (raw) {
           'low' => '低',
           'medium' => '中',
           'high' => '高',
@@ -3202,11 +3350,33 @@ class _ChatScreenState extends State<ChatScreen> {
           'max' => 'Max',
           'standard' => '标准',
           'extended' => '深度',
-          _ => _selectedEffort!,
+          _ => raw,
         };
-        parts.add(ef);
+
+    String selectedModelPillText() {
+      final parts = <String>[];
+      if (_selectedProvider == 'antigravity') {
+        parts.add('Antigravity');
+        parts.add(_selectedModel ?? '默认模型');
+      } else {
+        parts.add('Codex');
+        if (_selectedModel != null) {
+          parts.add(_selectedModel!);
+        } else if (hostDefaultModel.isNotEmpty) {
+          parts.add(hostDefaultModel);
+        } else {
+          parts.add('主机默认');
+        }
       }
-      return parts.join(' · ');
+      final efRaw = _selectedEffort ??
+          (_selectedProvider == 'codex' && hostDefaultEffort.isNotEmpty
+              ? hostDefaultEffort
+              : null);
+      if (efRaw != null && efRaw.isNotEmpty) {
+        parts.add(effortLabel(efRaw));
+      }
+      final joined = parts.join(' · ');
+      return hasCustomModel ? joined : '$joined (默认)';
     }
 
     return Column(
@@ -3314,75 +3484,124 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           ),
-        if (hasCustomModel)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(18, 0, 18, 4),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
-                decoration: BoxDecoration(
-                  color: _selectedProvider == 'antigravity'
-                      ? const Color(0xFF172554)
-                      : const Color(0xFF1A2E26),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 4),
+          child: Row(
+            children: [
+              Flexible(
+                child: Container(
+                  padding: EdgeInsets.fromLTRB(
+                      10, 4, hasCustomModel ? 6 : 10, 4),
+                  decoration: BoxDecoration(
                     color: _selectedProvider == 'antigravity'
-                        ? const Color(0xFF3B82F6)
-                        : const Color(0xFF34D399),
-                    width: 0.7,
+                        ? const Color(0xFF172554)
+                        : hasCustomModel
+                            ? const Color(0xFF1A2E26)
+                            : const Color(0xFF16161A),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: _selectedProvider == 'antigravity'
+                          ? const Color(0xFF3B82F6)
+                          : hasCustomModel
+                              ? const Color(0xFF34D399)
+                              : const Color(0xFF2B2B32),
+                      width: 0.7,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: GestureDetector(
+                          onTap: _openModelEffortSheet,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                _selectedProvider == 'antigravity'
+                                    ? Icons.auto_awesome_rounded
+                                    : Icons.bolt_rounded,
+                                size: 13,
+                                color: _selectedProvider == 'antigravity'
+                                    ? const Color(0xFF60A5FA)
+                                    : hasCustomModel
+                                        ? const Color(0xFF34D399)
+                                        : const Color(0xFFA1A1AA),
+                              ),
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  selectedModelPillText(),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: hasCustomModel
+                                        ? Colors.white
+                                        : const Color(0xFFD4D4D8),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (hasCustomModel) ...[
+                        const SizedBox(width: 6),
+                        GestureDetector(
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() {
+                              _selectedProvider = 'codex';
+                              _selectedModel = null;
+                              _selectedEffort = null;
+                            });
+                          },
+                          child: const Padding(
+                            padding: EdgeInsets.all(2),
+                            child: Icon(Icons.close_rounded,
+                                size: 13.5, color: Color(0xFFA1A1AA)),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    GestureDetector(
-                      onTap: _openModelEffortSheet,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            _selectedProvider == 'antigravity'
-                                ? Icons.auto_awesome_rounded
-                                : Icons.bolt_rounded,
-                            size: 13,
-                            color: _selectedProvider == 'antigravity'
-                                ? const Color(0xFF60A5FA)
-                                : const Color(0xFF34D399),
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            selectedModelPillText(),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    GestureDetector(
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        setState(() {
-                          _selectedProvider = 'codex';
-                          _selectedModel = null;
-                          _selectedEffort = null;
-                        });
-                      },
-                      child: const Padding(
-                        padding: EdgeInsets.all(2),
-                        child: Icon(Icons.close_rounded,
-                            size: 13.5, color: Color(0xFFA1A1AA)),
-                      ),
-                    ),
-                  ],
-                ),
               ),
-            ),
+              if (_status == 'active' && _activeSince != null) ...[
+                const SizedBox(width: 8),
+                GestureDetector(
+                  onTap: () => unawaited(_silentResync()),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF18181D),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                          color: const Color(0xFF27272A), width: 0.7),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const CodexArcSpinner(size: 11, strokeWidth: 1.5),
+                        const SizedBox(width: 5),
+                        Text(
+                          '运行中 ${DateTime.now().difference(_activeSince!).inSeconds}s',
+                          style: const TextStyle(
+                            color: Color(0xFFA1A1AA),
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ],
           ),
+        ),
         _buildPendingMentionsBar(),
         _buildPendingAttachmentsBar(),
         Padding(

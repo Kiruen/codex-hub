@@ -431,3 +431,26 @@ test('WS RPC: thread.interrupt recovers cleanly to idle even without active turn
     ws.close();
   }
 });
+
+test('WS RPC: providers.list exposes host defaultModel & snapshot includes T3 Code threads', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws, welcome } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const prov = await rpc(ws, 'def-1', 'providers.list');
+    assert.equal(prov.error, undefined);
+    assert.equal(typeof prov.result.defaultModel, 'string');
+    assert.ok(prov.result.defaultModel.length > 0, 'host defaultModel should be read from config.toml');
+
+    // Also verify T3 thread read if any t3: thread is present on this host
+    const t3Thread = (welcome?.snapshot?.hosts?.[0]?.threads || []).find((x) => String(x.id || '').startsWith('t3:'));
+    if (t3Thread) {
+      const read = await rpc(ws, 't3-read-1', 'thread.read', { threadId: t3Thread.id });
+      assert.equal(read.error, undefined);
+      assert.equal(read.result.thread.id, t3Thread.id);
+      assert.ok(Array.isArray(read.result.thread.items));
+    }
+  } finally {
+    ws.close();
+  }
+});

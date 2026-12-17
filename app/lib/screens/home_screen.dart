@@ -1821,17 +1821,46 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    displayTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: isUnread ? Colors.white : const Color(0xFFE4E4E7),
-                      fontSize: 16,
-                      fontWeight:
-                          isUnread ? FontWeight.w600 : FontWeight.w400,
-                      height: 1.3,
-                    ),
+                  Row(
+                    children: [
+                      if (thread.id.startsWith('t3:')) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 5, vertical: 1),
+                          margin: const EdgeInsets.only(right: 6),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1E293B),
+                            borderRadius: BorderRadius.circular(5),
+                            border: Border.all(
+                                color: const Color(0xFF38BDF8), width: 0.6),
+                          ),
+                          child: const Text(
+                            'T3',
+                            style: TextStyle(
+                              color: Color(0xFF7DD3FC),
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                      Expanded(
+                        child: Text(
+                          displayTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: isUnread
+                                ? Colors.white
+                                : const Color(0xFFE4E4E7),
+                            fontSize: 16,
+                            fontWeight:
+                                isUnread ? FontWeight.w600 : FontWeight.w400,
+                            height: 1.3,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 4),
                   Row(
