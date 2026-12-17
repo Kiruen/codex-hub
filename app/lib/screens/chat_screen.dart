@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/codex_models.dart';
 import '../services/codex_client.dart';
 import '../widgets/attachment_widgets.dart';
@@ -41,6 +42,46 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final FocusNode _focusNode = FocusNode();
   final ImagePicker _imagePicker = ImagePicker();
   Timer? _livenessTimer;
+  Timer? _draftSaveTimer;
+
+  String get _draftStorageKey {
+    final tid = _threadId.isEmpty ? 'new_${_activeHostId}_${widget.thread.cwd}' : _threadId;
+    return 'vibe_draft_${_activeHostId}_$tid';
+  }
+
+  Future<void> _restoreDraft() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_draftStorageKey);
+      if (saved != null && saved.isNotEmpty && mounted && _inputCtrl.text.isEmpty) {
+        _inputCtrl.text = saved;
+        _inputCtrl.selection = TextSelection.collapsed(offset: saved.length);
+      }
+    } catch (_) {}
+  }
+
+  void _onDraftChanged() {
+    _draftSaveTimer?.cancel();
+    _draftSaveTimer = Timer(const Duration(milliseconds: 250), () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final txt = _inputCtrl.text;
+        if (txt.trim().isEmpty) {
+          await prefs.remove(_draftStorageKey);
+        } else {
+          await prefs.setString(_draftStorageKey, txt);
+        }
+      } catch (_) {}
+    });
+  }
+
+  Future<void> _clearDraft() async {
+    _draftSaveTimer?.cancel();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_draftStorageKey);
+    } catch (_) {}
+  }
   DateTime _lastEventAt = DateTime.now();
   DateTime? _activeSince;
   bool _resyncing = false;
@@ -114,6 +155,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (_status == 'active') _activeSince = DateTime.now();
     widget.client.addThreadEventListener(_onThreadEvent);
     _scrollCtrl.addListener(_onScroll);
+    _inputCtrl.addListener(_onDraftChanged);
+    unawaited(_restoreDraft());
     _livenessTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       if (!mounted || _threadId.isEmpty) return;
       if (_status == 'active') {
@@ -216,6 +259,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       unawaited(widget.client.unsubscribeThread(widget.thread.hostId, _threadId));
     }
     _scrollCtrl.dispose();
+    _draftSaveTimer?.cancel();
+    _inputCtrl.removeListener(_onDraftChanged);
     _inputCtrl.dispose();
     _focusNode.dispose();
     super.dispose();
@@ -662,7 +707,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final mentions = List<MentionItem>.from(_pendingMentions);
     if ((rawText.isEmpty && atts.isEmpty && mentions.isEmpty) || _sending) return;
     HapticFeedback.lightImpact();
-    if (overrideText == null) _inputCtrl.clear();
+    if (overrideText == null) {
+      _inputCtrl.clear();
+      unawaited(_clearDraft());
+    }
 
     final missingMentions = mentions
         .where((m) => !rawText.contains('@${m.title}'))
@@ -1476,6 +1524,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   Widget _buildItem(ChatItem item) {
     if (item.kind == 'user') {
+      final refLinkRe = RegExp(r'\[([^\]]+)\]\(((?:thread|chatgpt|file)://[^)]+)\)');
+      final refChips = <({String label, String url})>[];
+      var displayText = item.text;
+      for (final m in refLinkRe.allMatches(item.text)) {
+        final label = (m.group(1) ?? '').trim();
+        final url = (m.group(2) ?? '').trim();
+        if (label.isNotEmpty && url.isNotEmpty) {
+          refChips.add((label: label, url: url));
+        }
+      }
+      if (refChips.isNotEmpty) {
+        displayText = item.text
+            .replaceAll(refLinkRe, '')
+            .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+            .replaceAll(RegExp(r'^\s+|\s+$'), '');
+      }
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Column(
@@ -1483,6 +1547,67 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           children: [
             if (item.annotations.isNotEmpty)
               AnnotationPill(annotations: item.annotations),
+            if (refChips.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: refChips.map((ref) {
+                    final isThread = ref.url.startsWith('thread://');
+                    final isGpt = ref.url.startsWith('chatgpt://');
+                    return GestureDetector(
+                      onTap: () => _handleMarkdownLink(ref.label, ref.url),
+                      child: Container(
+                        constraints: BoxConstraints(
+                          maxWidth: MediaQuery.of(context).size.width * 0.78,
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1A2233),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: isGpt
+                                ? const Color(0x5510B981)
+                                : const Color(0x5560A5FA),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isThread
+                                  ? Icons.forum_outlined
+                                  : isGpt
+                                      ? Icons.auto_awesome
+                                      : Icons.description_outlined,
+                              size: 14,
+                              color: isGpt
+                                  ? const Color(0xFF34D399)
+                                  : const Color(0xFF93C5FD),
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                ref.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Color(0xFFE4E4E7),
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
             if (item.attachments.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(bottom: 6),
@@ -1502,7 +1627,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   }).toList(),
                 ),
               ),
-            if (item.text.isNotEmpty)
+            if (displayText.isNotEmpty)
               GestureDetector(
                 onLongPress: () => _openUserMessageMenu(item),
                 child: Container(
@@ -1516,7 +1641,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     borderRadius: BorderRadius.circular(20),
                   ),
                   child: Text(
-                    item.text,
+                    displayText,
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 15.5,

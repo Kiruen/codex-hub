@@ -337,11 +337,15 @@ test('live bridge: /health, /api/accounts, 404, and WS auth/providers.list', asy
 });
 
 test('antigravity: isTransientAgyError classifies transient vs auth errors accurately', async () => {
-  const { isTransientAgyError } = await import('../providers/antigravity.mjs');
+  const { isTransientAgyError, normalizeAgyModelAndEffort } = await import('../providers/antigravity.mjs');
   assert.equal(isTransientAgyError('ECONNRESET while streaming'), true);
   assert.equal(isTransientAgyError('HTTP 503 Service Temporarily Unavailable'), true);
   assert.equal(isTransientAgyError('rate limit exceeded (429)'), true);
   assert.equal(isTransientAgyError('Please sign in first'), false);
   assert.equal(isTransientAgyError('authentication required'), false);
   assert.equal(isTransientAgyError(''), false);
+
+  assert.deepEqual(normalizeAgyModelAndEffort('gemini-4-neon-low', 'high'), { model: 'gemini-4-neon', effort: 'high' });
+  assert.deepEqual(normalizeAgyModelAndEffort('gemini-4-neon-low', ''), { model: 'gemini-4-neon-low', effort: '' });
+  assert.deepEqual(normalizeAgyModelAndEffort('gemini-4-neon', 'medium'), { model: 'gemini-4-neon', effort: 'medium' });
 });

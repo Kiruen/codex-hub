@@ -1,4 +1,4 @@
-"""Deploy Codex Hub dual-mode Bridge to remote Windows host (reads .local-config.json)."""
+"""Deploy VibeHub dual-mode Bridge to remote Windows host (reads .local-config.json)."""
 import base64
 import io
 import json
@@ -44,6 +44,7 @@ def build_zip() -> bytes:
             "chatgpt.mjs",
             "t3_store.mjs",
             "event_bus.mjs",
+            "history_lag.mjs",
             "package.json",
             "providers/handoff.mjs",
             "providers/antigravity.mjs",
@@ -63,7 +64,7 @@ def build_zip() -> bytes:
 def upload_zip(data: bytes, remote_zip: str) -> None:
     b64 = base64.b64encode(data).decode("ascii")
     ssh_ps(
-        f"New-Item -ItemType Directory -Force -Path 'C:\\CodexMobileBridge' | Out-Null; "
+        f"New-Item -ItemType Directory -Force -Path 'C:\\VibeHubBridge' | Out-Null; "
         f"Set-Content -LiteralPath '{remote_zip}.b64' -Value '' -NoNewline -Encoding Ascii"
     )
     chunk_size = 5500
@@ -81,16 +82,22 @@ def deploy():
     token = json.loads(SECRETS_FILE.read_text("utf-8"))["token"]
     payload = build_zip()
     print(f"[1/5] Uploading bridge bundle ({len(payload):,} bytes) to 126...")
-    upload_zip(payload, r"C:\CodexMobileBridge\bundle.zip")
+    upload_zip(payload, r"C:\VibeHubBridge\bundle.zip")
 
     print("[2/5] Stopping old bridge (if any) and extracting bundle...")
     ssh_ps(
         r"""
-Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -like '*CodexMobileBridge*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -EA SilentlyContinue };
+Stop-ScheduledTask -TaskName 'CodexMobileBridge' -EA SilentlyContinue;
+Stop-ScheduledTask -TaskName 'CodexMobileTray' -EA SilentlyContinue;
+Unregister-ScheduledTask -TaskName 'CodexMobileBridge' -Confirm:$false -EA SilentlyContinue;
+Unregister-ScheduledTask -TaskName 'CodexMobileTray' -Confirm:$false -EA SilentlyContinue;
+Stop-ScheduledTask -TaskName 'VibeHubBridge' -EA SilentlyContinue;
+Stop-ScheduledTask -TaskName 'VibeHubTray' -EA SilentlyContinue;
+Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -like '*CodexMobileBridge*' -or $_.CommandLine -like '*VibeHubBridge*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -EA SilentlyContinue };
 Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*CodexBridgeTray.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -EA SilentlyContinue };
 Start-Sleep -Milliseconds 300;
-Expand-Archive -LiteralPath 'C:\CodexMobileBridge\bundle.zip' -DestinationPath 'C:\CodexMobileBridge' -Force;
-Remove-Item -LiteralPath 'C:\CodexMobileBridge\bundle.zip' -Force
+Expand-Archive -LiteralPath 'C:\VibeHubBridge\bundle.zip' -DestinationPath 'C:\VibeHubBridge' -Force;
+Remove-Item -LiteralPath 'C:\VibeHubBridge\bundle.zip' -Force
 """
     )
 
@@ -107,33 +114,34 @@ Remove-Item -LiteralPath 'C:\CodexMobileBridge\bundle.zip' -Force
         ).encode("utf-8")
     ).decode("ascii")
     ssh_ps(
-        f"[IO.File]::WriteAllBytes('C:\\CodexMobileBridge\\.env', [Convert]::FromBase64String('{env_b64}')); "
-        f"if (-not (Get-NetFirewallRule -DisplayName 'CodexMobileBridge' -EA SilentlyContinue)) {{ "
-        f"New-NetFirewallRule -DisplayName 'CodexMobileBridge' -Direction Inbound -Protocol TCP -LocalPort 17880 -Action Allow | Out-Null }}"
+        f"[IO.File]::WriteAllBytes('C:\\VibeHubBridge\\.env', [Convert]::FromBase64String('{env_b64}')); "
+        f"Remove-NetFirewallRule -DisplayName 'CodexMobileBridge' -EA SilentlyContinue; "
+        f"if (-not (Get-NetFirewallRule -DisplayName 'VibeHubBridge' -EA SilentlyContinue)) {{ "
+        f"New-NetFirewallRule -DisplayName 'VibeHubBridge' -Direction Inbound -Protocol TCP -LocalPort 17880 -Action Allow | Out-Null }}"
     )
 
-    print("[4/5] Starting CodexMobileBridge daemon & registering startup task...")
+    print("[4/5] Starting VibeHubBridge daemon & registering startup task...")
     runner_b64 = base64.b64encode(
         (
             "@echo off\r\n"
-            "cd /d C:\\CodexMobileBridge\r\n"
-            "\"C:\\Program Files\\nodejs\\node.exe\" --env-file=.env index.mjs >> C:\\CodexMobileBridge\\bridge.log 2>&1\r\n"
+            "cd /d C:\\VibeHubBridge\r\n"
+            "\"C:\\Program Files\\nodejs\\node.exe\" --env-file=.env index.mjs >> C:\\VibeHubBridge\\bridge.log 2>&1\r\n"
         ).encode("ascii")
     ).decode("ascii")
     ssh_ps(
-        f"[IO.File]::WriteAllBytes('C:\\CodexMobileBridge\\run-bridge.cmd', [Convert]::FromBase64String('{runner_b64}')); "
+        f"[IO.File]::WriteAllBytes('C:\\VibeHubBridge\\run-bridge.cmd', [Convert]::FromBase64String('{runner_b64}')); "
         r"""
-$action = New-ScheduledTaskAction -Execute 'C:\Program Files\nodejs\node.exe' -Argument '--env-file=C:\CodexMobileBridge\.env C:\CodexMobileBridge\index.mjs' -WorkingDirectory 'C:\CodexMobileBridge';
+$action = New-ScheduledTaskAction -Execute 'C:\Program Files\nodejs\node.exe' -Argument '--env-file=C:\VibeHubBridge\.env C:\VibeHubBridge\index.mjs' -WorkingDirectory 'C:\VibeHubBridge';
 $trigger = New-ScheduledTaskTrigger -AtLogOn;
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 365);
-Register-ScheduledTask -TaskName 'CodexMobileBridge' -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null;
-Start-ScheduledTask -TaskName 'CodexMobileBridge';
-$trayAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File C:\CodexMobileBridge\CodexBridgeTray.ps1 -TaskName CodexMobileBridge -BridgeDir C:\CodexMobileBridge -Port 17880';
+Register-ScheduledTask -TaskName 'VibeHubBridge' -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null;
+Start-ScheduledTask -TaskName 'VibeHubBridge';
+$trayAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File C:\VibeHubBridge\CodexBridgeTray.ps1 -TaskName VibeHubBridge -BridgeDir C:\VibeHubBridge -Port 17880';
 $trayTrigger = New-ScheduledTaskTrigger -AtLogOn;
-Register-ScheduledTask -TaskName 'CodexMobileTray' -Action $trayAction -Trigger $trayTrigger -Force | Out-Null;
-Start-ScheduledTask -TaskName 'CodexMobileTray' -EA SilentlyContinue;
+Register-ScheduledTask -TaskName 'VibeHubTray' -Action $trayAction -Trigger $trayTrigger -Force | Out-Null;
+Start-ScheduledTask -TaskName 'VibeHubTray' -EA SilentlyContinue;
 Start-Sleep -Seconds 2;
-Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -like '*CodexMobileBridge*' } | Select-Object ProcessId, CommandLine
+Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -like '*VibeHubBridge*' } | Select-Object ProcessId, CommandLine
 """
     )
 

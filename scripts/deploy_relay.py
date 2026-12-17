@@ -1,4 +1,4 @@
-"""Deploy Codex Hub Relay to remote Linux server via shared_ssh.py (reads .local-config.json)."""
+"""Deploy VibeHub Relay to remote Linux server via shared_ssh.py (reads .local-config.json)."""
 import base64
 import json
 import os
@@ -53,26 +53,31 @@ def deploy():
     token = get_or_create_token()
     relay_src = (ROOT / "relay" / "relay_server.py").read_bytes()
 
-    print("[1/4] Creating /opt/codex-mobile-relay on 1.15...")
-    ssh_exec(PROFILE_115, "mkdir -p /opt/codex-mobile-relay && chmod 700 /opt/codex-mobile-relay")
+    print("[1/4] Creating /opt/vibe-hub-relay on 1.15 (preserving meta.json)...")
+    ssh_exec(
+        PROFILE_115,
+        "mkdir -p /opt/vibe-hub-relay && chmod 700 /opt/vibe-hub-relay && "
+        "if [ -f /opt/codex-mobile-relay/meta.json ] && [ ! -f /opt/vibe-hub-relay/meta.json ]; then "
+        "cp -p /opt/codex-mobile-relay/meta.json /opt/vibe-hub-relay/meta.json; fi",
+    )
 
     print(f"[2/4] Uploading relay_server.py ({len(relay_src)} bytes)...")
-    upload_bytes(PROFILE_115, relay_src, "/opt/codex-mobile-relay/relay_server.py")
-    ssh_exec(PROFILE_115, "chmod 755 /opt/codex-mobile-relay/relay_server.py")
+    upload_bytes(PROFILE_115, relay_src, "/opt/vibe-hub-relay/relay_server.py")
+    ssh_exec(PROFILE_115, "chmod 755 /opt/vibe-hub-relay/relay_server.py")
 
-    env_content = f"RELAY_HOST=127.0.0.1\nRELAY_PORT=17881\nACCESS_TOKEN={token}\nBRIDGE_TOKEN={token}\n"
-    upload_bytes(PROFILE_115, env_content.encode("utf-8"), "/opt/codex-mobile-relay/.env")
-    ssh_exec(PROFILE_115, "chmod 600 /opt/codex-mobile-relay/.env")
+    env_content = f"RELAY_HOST=127.0.0.1\nRELAY_PORT=17881\nACCESS_TOKEN={token}\nBRIDGE_TOKEN={token}\nMETA_PATH=/opt/vibe-hub-relay/meta.json\n"
+    upload_bytes(PROFILE_115, env_content.encode("utf-8"), "/opt/vibe-hub-relay/.env")
+    ssh_exec(PROFILE_115, "chmod 600 /opt/vibe-hub-relay/.env")
 
     unit = """[Unit]
-Description=Codex Mobile WebSocket Relay
+Description=VibeHub WebSocket Relay
 After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/codex-mobile-relay
-EnvironmentFile=/opt/codex-mobile-relay/.env
-ExecStart=/usr/bin/python3 -u /opt/codex-mobile-relay/relay_server.py
+WorkingDirectory=/opt/vibe-hub-relay
+EnvironmentFile=/opt/vibe-hub-relay/.env
+ExecStart=/usr/bin/python3 -u /opt/vibe-hub-relay/relay_server.py
 TimeoutStopSec=3
 Restart=always
 RestartSec=2
@@ -81,11 +86,13 @@ LimitNOFILE=65536
 [Install]
 WantedBy=multi-user.target
 """
-    print("[3/4] Installing systemd service codex-mobile-relay...")
-    upload_bytes(PROFILE_115, unit.encode("utf-8"), "/etc/systemd/system/codex-mobile-relay.service")
+    print("[3/4] Installing systemd service vibe-hub-relay (migrating from codex-mobile-relay)...")
+    upload_bytes(PROFILE_115, unit.encode("utf-8"), "/etc/systemd/system/vibe-hub-relay.service")
     ssh_exec(
         PROFILE_115,
-        "systemctl daemon-reload && systemctl enable codex-mobile-relay && systemctl restart codex-mobile-relay && sleep 1 && systemctl is-active codex-mobile-relay",
+        "systemctl disable --now codex-mobile-relay 2>/dev/null || true; "
+        "rm -f /etc/systemd/system/codex-mobile-relay.service; "
+        "systemctl daemon-reload && systemctl enable vibe-hub-relay && systemctl restart vibe-hub-relay && sleep 1 && systemctl is-active vibe-hub-relay",
     )
 
     print("[4/4] Configuring Nginx /codex-relay/ proxy on 1.15...")

@@ -18,7 +18,7 @@ HOST = os.environ.get("RELAY_HOST", "127.0.0.1")
 PORT = int(os.environ.get("RELAY_PORT", "17881"))
 ACCESS_TOKEN = os.environ.get("ACCESS_TOKEN", "")
 BRIDGE_TOKEN = os.environ.get("BRIDGE_TOKEN", ACCESS_TOKEN)
-META_PATH = os.environ.get("META_PATH", "/opt/codex-mobile-relay/meta.json")
+META_PATH = os.environ.get("META_PATH", "/opt/vibe-hub-relay/meta.json")
 
 
 def safe_equal(a: str, b: str) -> bool:

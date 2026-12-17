@@ -12,6 +12,14 @@ import { createChatGptModule } from './chatgpt.mjs';
 import { createT3Store } from './t3_store.mjs';
 import { createEventBus } from './event_bus.mjs';
 import { buildContextHandoff } from './providers/handoff.mjs';
+import {
+  computeHistoryLag,
+  createCursorStore,
+  createTtlLoader,
+  isLiveLagging,
+  LIVE_WINDOW_SECONDS,
+  toSeconds,
+} from './history_lag.mjs';
 import { createAntigravityProvider } from './providers/antigravity.mjs';
 
 const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
@@ -170,9 +178,21 @@ const app = new AppServer(codexHome);
 const projectFile = join(codexHome, '.codex-global-state.json');
 
 const byId = state.prepare('SELECT * FROM threads WHERE id = ?');
+// 兼容不同 Codex 版本：history_mode / updated_at_ms 列可能不存在
+const threadColumns = new Set(state.prepare('PRAGMA table_info(threads)').all().map((c) => c.name));
+const lagColumns = ['history_mode', 'updated_at_ms'].filter((c) => threadColumns.has(c));
 const catalogRows = state.prepare(
-  'SELECT id, cwd, title, name, preview, project_id, created_at, updated_at, recency_at, archived ' +
-    'FROM threads WHERE agent_nickname IS NULL AND agent_role IS NULL AND attached_thread_parent_id IS NULL',
+  'SELECT id, cwd, title, name, preview, project_id, created_at, updated_at, recency_at, archived' +
+    (lagColumns.length ? `, ${lagColumns.join(', ')}` : '') +
+    ' FROM threads WHERE agent_nickname IS NULL AND agent_role IS NULL AND attached_thread_parent_id IS NULL',
+);
+const lagMetaStmt = threadColumns.has('history_mode')
+  ? state.prepare(
+      `SELECT history_mode, updated_at, ${threadColumns.has('updated_at_ms') ? 'updated_at_ms' : 'NULL AS updated_at_ms'} FROM threads WHERE id = ?`,
+    )
+  : null;
+const latestTurnTsStmt = history.prepare(
+  'SELECT max(coalesce(completed_at, started_at)) AS ts FROM thread_turns WHERE thread_id = ?',
 );
 const latestTurn = history.prepare(
   'SELECT turn_id, status, error_json, started_at, completed_at FROM thread_turns WHERE thread_id = ? ORDER BY rollout_ordinal DESC LIMIT 1',
@@ -198,6 +218,48 @@ const freshThreads = new Map();
 const pendingPrompts = new Map(); // promptId -> { threadId, method, params, reply }
 const mobileAttachmentsDir = join(codexHome, 'attachments', 'mobile');
 const pageSize = 80;
+
+// ── Codex 历史库落后：回退到官方 app-server 读取完整历史 ──
+const appCursors = createCursorStore();
+
+function historyLagInfo(threadId, rowHint) {
+  try {
+    const meta = rowHint?.history_mode !== undefined ? rowHint : lagMetaStmt?.get(threadId);
+    if (!meta) return { lagging: false, updatedAtSec: 0 };
+    return computeHistoryLag({
+      historyMode: meta.history_mode,
+      latestTurnTs: latestTurnTsStmt.get(threadId)?.ts,
+      updatedAt: meta.updated_at,
+      updatedAtMs: meta.updated_at_ms,
+    });
+  } catch {
+    return { lagging: false, updatedAtSec: 0 };
+  }
+}
+
+async function fetchAppHistoryPage(threadId, cursor) {
+  await app.ensure();
+  const res = await app.call(
+    'thread/items/list',
+    { threadId, limit: pageSize, sortDirection: 'desc', ...(cursor ? { cursor } : {}) },
+    20_000,
+  );
+  const items = (res.data || [])
+    .slice()
+    .reverse()
+    .map((entry) => toMobileItem(entry.item, undefined, allowMediaPath))
+    .filter(Boolean);
+  return {
+    items,
+    more: Boolean(res.nextCursor),
+    before: appCursors.remember(threadId, res.nextCursor),
+  };
+}
+
+// 活跃线程 1.5s 刷新一次，空闲线程 15s；失败时回退上次成功结果
+const loadAppHistory = createTtlLoader((threadId) => fetchAppHistoryPage(threadId), {
+  ttlMs: (threadId) => (isThreadActive(threadId) ? 1_500 : 15_000),
+});
 
 // Thread subscriptions: threadId -> { lastPoll, status, items: Map<itemId, json>, relay: boolean, directClients: Set<ws> }
 const subscriptions = new Map();
@@ -340,7 +402,8 @@ function isThreadActive(threadId) {
   return (
     activeTurns.has(threadId) ||
     recentlyStarted(latestTurn.get(threadId)) ||
-    antigravity.isRunning(threadId)
+    antigravity.isRunning(threadId) ||
+    isLiveLagging(historyLagInfo(threadId))
   );
 }
 
@@ -353,6 +416,14 @@ function buildCatalog() {
   const projects = projectData.map(({ roots, ...entry }) => entry);
   const eligibleActive = new Set(activeRows.all().map((e) => e.thread_id).filter(isThreadActive));
   const rows = catalogRows.all();
+  // 历史库落后的线程（见 history_lag.mjs）不会出现在 activeRows 里，靠 state 库的实时写入时间判断运行中
+  const nowSec = Date.now() / 1000;
+  for (const row of rows) {
+    if (row.archived || row.history_mode !== 'paginated') continue;
+    const up = toSeconds(row.updated_at_ms) || toSeconds(row.updated_at);
+    if (nowSec - up >= LIVE_WINDOW_SECONDS) continue;
+    if (isLiveLagging(historyLagInfo(row.id, row))) eligibleActive.add(row.id);
+  }
   for (const row of rows) freshThreads.delete(row.id);
   rows.push(...freshThreads.values());
 
@@ -583,6 +654,15 @@ async function snapshotThread(threadId) {
       }
     } catch {
       // Newer codex app-server may return "thread/items/list is not supported yet" for empty/overlay threads
+    }
+  }
+  // 历史库落后于 rollout（paginated 长对话）：以官方 app-server 的完整历史为准
+  if (!hasOverlay && !freshThreads.has(threadId) && historyLagInfo(threadId).lagging) {
+    const full = await loadAppHistory(threadId);
+    if (full?.items?.length) {
+      records.items = full.items;
+      records.more = full.more;
+      records.before = full.before;
     }
   }
   const items = new Map(records.items.map((item) => [item.id, item]));
@@ -1158,6 +1238,8 @@ async function handleRequest(method, params, source, clientWs) {
   }
   if (method === 'thread.older') {
     getRow(threadId);
+    const appCursor = appCursors.resolve(threadId, params.before);
+    if (appCursor) return fetchAppHistoryPage(threadId, appCursor);
     return page(threadId, params.before);
   }
   if (method === 'thread.read' || method === 'thread.subscribe') {

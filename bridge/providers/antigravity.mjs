@@ -18,6 +18,22 @@ export function isTransientAgyError(msg) {
   return /econnreset|etimedout|econnrefused|socket hang up|network|timed out|timeout|429|502|503|504|rate limit|temporarily unavailable|overloaded/i.test(s);
 }
 
+export function normalizeAgyModelAndEffort(model, effort) {
+  let m = String(model || '').trim();
+  let e = String(effort || '').trim();
+  const suffixMatch = m.match(/^(.*)-(low|medium|high|xhigh|max)$/i);
+  if (suffixMatch) {
+    if (e) {
+      // Explicit effort requested: strip embedded suffix so --model and --effort never conflict
+      m = suffixMatch[1];
+    } else {
+      // No explicit effort: keep embedded suffix and omit --effort
+      e = '';
+    }
+  }
+  return { model: m, effort: e };
+}
+
 export function extractStreamJsonText(ev) {
   if (!ev || typeof ev !== 'object') return { text: '', replace: false };
   // 0. Antigravity CLI native stream-json schema:
@@ -202,8 +218,9 @@ export function createAntigravityProvider() {
       : text;
 
     const args = ['--output-format', 'stream-json', '--dangerously-skip-permissions'];
-    if (model) args.push('--model', model);
-    if (effort) args.push('--effort', effort);
+    const norm = normalizeAgyModelAndEffort(model, effort);
+    if (norm.model) args.push('--model', norm.model);
+    if (norm.effort) args.push('--effort', norm.effort);
     const prevConvId = threadConvMap.get(threadId);
     if (prevConvId) args.push('--conversation', prevConvId);
     args.push('-p', promptText);

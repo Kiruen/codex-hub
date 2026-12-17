@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/codex_models.dart';
 import '../services/codex_client.dart';
 import '../widgets/codex_spinner.dart';
@@ -47,8 +49,46 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _creatingThread = false;
   CodexThread? _desktopSelectedThread;
 
+  static const _kHomeDraftKey = 'vibe_draft_home_quick_ask';
+  Timer? _quickDraftTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _quickAskCtrl.addListener(_onQuickDraftChanged);
+    _restoreQuickDraft();
+  }
+
+  Future<void> _restoreQuickDraft() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_kHomeDraftKey);
+      if (saved != null && saved.isNotEmpty && mounted && _quickAskCtrl.text.isEmpty) {
+        _quickAskCtrl.text = saved;
+        _quickAskCtrl.selection = TextSelection.collapsed(offset: saved.length);
+      }
+    } catch (_) {}
+  }
+
+  void _onQuickDraftChanged() {
+    _quickDraftTimer?.cancel();
+    _quickDraftTimer = Timer(const Duration(milliseconds: 250), () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final txt = _quickAskCtrl.text;
+        if (txt.trim().isEmpty) {
+          await prefs.remove(_kHomeDraftKey);
+        } else {
+          await prefs.setString(_kHomeDraftKey, txt);
+        }
+      } catch (_) {}
+    });
+  }
+
   @override
   void dispose() {
+    _quickDraftTimer?.cancel();
+    _quickAskCtrl.removeListener(_onQuickDraftChanged);
     _searchCtrl.dispose();
     _quickAskCtrl.dispose();
     _searchFocus.dispose();
