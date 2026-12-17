@@ -1482,9 +1482,10 @@ async function handleRequest(method, params, source, clientWs) {
     throw new Error('操作不受支持: ' + method);
   }
 
-  const targetProvider = String(
-    params?.provider || (String(threadId || '').startsWith('t3:') ? 'antigravity' : 'codex'),
-  ).trim().toLowerCase();
+  const isT3Thread = String(threadId || '').startsWith('t3:');
+  const targetProvider = isT3Thread
+    ? 'antigravity'
+    : String(params?.provider || 'codex').trim().toLowerCase();
   if ((method === 'thread.send' || method === 'thread.start') && targetProvider === 'antigravity') {
     if (method === 'thread.start' && !threadId) {
       await app.ensure();
