@@ -16,6 +16,7 @@ export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata')
   let activeRunsStmt = null;
   let threadStmt = null;
   let msgsStmt = null;
+  let turnItemsStmt = null;
 
   function ensureDb() {
     if (db) return true;
@@ -67,6 +68,14 @@ export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata')
         WHERE thread_id = ?
         ORDER BY created_at DESC
         LIMIT 150
+      `);
+      turnItemsStmt = db.prepare(`
+        SELECT turn_item_id, type, status, updated_at, payload_json
+        FROM orchestration_v2_projection_turn_items
+        WHERE thread_id = ?
+          AND type IN ('reasoning', 'command_execution', 'dynamic_tool', 'file_change', 'web_search', 'file_search')
+        ORDER BY updated_at DESC
+        LIMIT 80
       `);
       return true;
     } catch {
@@ -209,9 +218,62 @@ export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata')
             text: text.length > 16000 ? `${text.slice(0, 16000)}\n…（内容已截短）` : text,
             attachments,
             status: m.streaming ? 'streaming' : 'completed',
+            createdAt: toEpochSec(m.created_at),
             provider: String(row.default_provider || 'antigravity'),
           },
         });
+      }
+      // Include intermediate thinking (reasoning) and tool operations so active/past T3 turns show full progress
+      const tItems = turnItemsStmt ? turnItemsStmt.all(rawId).reverse() : [];
+      for (const ti of tItems) {
+        let p = {};
+        try {
+          p = JSON.parse(ti.payload_json || '{}');
+        } catch {}
+        const tType = String(ti.type || '');
+        const tStatus =
+          ti.status === 'running' || ti.status === 'in_progress'
+            ? 'inProgress'
+            : (ti.status === 'failed' || ti.status === 'error' ? 'failed' : 'completed');
+        if (tType === 'reasoning') {
+          const rText = String(p.text || p.summary || p.content || '').trim();
+          if (!rText) continue;
+          timeline.push({
+            sortKey: String(p.createdAt || ti.updated_at || ''),
+            item: {
+              id: String(ti.turn_item_id),
+              kind: 'reasoning',
+              title: '思考过程',
+              text: rText.length > 6000 ? `${rText.slice(0, 6000)}\n…` : rText,
+              status: tStatus,
+              createdAt: toEpochSec(p.createdAt || ti.updated_at),
+            },
+          });
+        } else {
+          // Skip htmlRender dynamic_tool here since listHtmlRenders handles it with interactive card
+          if (tType === 'dynamic_tool' && String(ti.payload_json || '').includes('htmlRender')) continue;
+          const toolTitle = String(
+            p.title || p.toolName || p.command || p.name || tType,
+          ).trim().slice(0, 80);
+          const detailParts = [];
+          if (p.command) detailParts.push(`$ ${p.command}`);
+          if (p.path || p.filePath) detailParts.push(`文件: ${p.path || p.filePath}`);
+          if (p.output && typeof p.output === 'string') detailParts.push(p.output.slice(0, 4000));
+          else if (p.text && typeof p.text === 'string') detailParts.push(p.text.slice(0, 4000));
+          const detailStr = detailParts.join('\n\n');
+          timeline.push({
+            sortKey: String(p.createdAt || ti.updated_at || ''),
+            item: {
+              id: String(ti.turn_item_id),
+              kind: 'tool',
+              title: toolTitle || tType,
+              text: detailStr,
+              detail: detailStr,
+              status: tStatus,
+              createdAt: toEpochSec(p.createdAt || ti.updated_at),
+            },
+          });
+        }
       }
       for (const hr of renders) {
         timeline.push({
