@@ -15,8 +15,17 @@ import { createAntigravityProvider } from './providers/antigravity.mjs';
 
 const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
 const chatgpt = createChatGptModule(codexHome);
-const t3Store = createT3Store();
 const antigravity = createAntigravityProvider();
+const allowedMediaPaths = new Set();
+function allowMediaPath(p) {
+  if (typeof p === 'string' && p.length > 0) {
+    allowedMediaPaths.add(normalize(p));
+    if (allowedMediaPaths.size > 4000) {
+      allowedMediaPaths.delete(allowedMediaPaths.values().next().value);
+    }
+  }
+}
+const t3Store = createT3Store(undefined, allowMediaPath);
 
 function readCodexDefaults() {
   try {
@@ -143,19 +152,9 @@ const output = new Map();
 const recentMessages = new Map();
 const latestThreads = new Map();
 const freshThreads = new Map();
-const allowedMediaPaths = new Set();
 const pendingPrompts = new Map(); // promptId -> { threadId, method, params, reply }
 const mobileAttachmentsDir = join(codexHome, 'attachments', 'mobile');
 const pageSize = 80;
-
-function allowMediaPath(p) {
-  if (typeof p === 'string' && p.length > 0) {
-    allowedMediaPaths.add(normalize(p));
-    if (allowedMediaPaths.size > 4000) {
-      allowedMediaPaths.delete(allowedMediaPaths.values().next().value);
-    }
-  }
-}
 
 // Thread subscriptions: threadId -> { lastPoll, status, items: Map<itemId, json>, relay: boolean, directClients: Set<ws> }
 const subscriptions = new Map();

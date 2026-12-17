@@ -1141,6 +1141,14 @@ class CodexClient extends ChangeNotifier {
         id: hostId,
         name: (msg['hostName'] ?? existing.name).toString(),
         online: msg['online'] != false,
+        chatgptLoggedIn: msg['chatgptLoggedIn'] == true || existing.chatgptLoggedIn,
+        defaultModel: (msg['defaultModel'] ?? '').toString().isNotEmpty
+            ? msg['defaultModel'].toString()
+            : existing.defaultModel,
+        defaultReasoningEffort:
+            (msg['defaultReasoningEffort'] ?? '').toString().isNotEmpty
+                ? msg['defaultReasoningEffort'].toString()
+                : existing.defaultReasoningEffort,
         projects: projects,
         threads: threads,
       );

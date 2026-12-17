@@ -9,7 +9,7 @@ function toEpochSec(iso) {
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
 }
 
-export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata')) {
+export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata'), allowMediaPath = null) {
   const dbPath = join(t3UserDataDir, 'statev2.sqlite');
   let db = null;
   let listStmt = null;
@@ -150,8 +150,37 @@ export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata')
         } catch {
           payload = {};
         }
-        const text = String(payload?.text || '').trim();
-        if (!text) continue;
+        let text = String(payload?.text || '').trim();
+        // Clean T3 internal inline image refs and placeholder text
+        text = text
+          .replace(/!\[[^\]]*\]\(t3-context:\/\/[^)]+\)/g, '')
+          .replace(/\[User attached one or more files without additional text\.[^\]]*\]/g, '')
+          .trim();
+        const attachments = [];
+        const rawAtts = Array.isArray(payload?.attachments) ? payload.attachments : [];
+        for (const att of rawAtts) {
+          const aid = String(att?.id || att?.attachmentId || '').trim();
+          const mime = String(att?.mimeType || att?.mime_type || 'image/png').toLowerCase();
+          const name = String(att?.name || 'image.png').trim();
+          if (!aid) continue;
+          const ext = mime.includes('jpeg') || mime.includes('jpg')
+            ? '.jpg'
+            : (mime.includes('webp') ? '.webp' : (mime.includes('gif') ? '.gif' : '.png'));
+          let filePath = join(t3UserDataDir, 'attachments', `${aid}${ext}`);
+          if (!existsSync(filePath)) {
+            filePath = join(t3UserDataDir, 'attachments', `${aid}.png`);
+          }
+          if (existsSync(filePath)) {
+            allowMediaPath?.(filePath);
+            attachments.push({
+              kind: mime.startsWith('image/') ? 'image' : 'file',
+              name,
+              path: filePath,
+              mime,
+            });
+          }
+        }
+        if (!text && attachments.length === 0) continue;
         const role = m.role === 'user' ? 'user' : 'assistant';
         timeline.push({
           sortKey: String(m.created_at || ''),
@@ -159,6 +188,7 @@ export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata')
             id: String(m.message_id || `t3m-${timeline.length}`),
             kind: role,
             text: text.length > 16000 ? `${text.slice(0, 16000)}\n…（内容已截短）` : text,
+            attachments,
             status: m.streaming ? 'streaming' : 'completed',
             provider: String(row.default_provider || 'antigravity'),
           },
