@@ -57,8 +57,8 @@ export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata')
         SELECT message_id, role, streaming, created_at, payload_json
         FROM orchestration_v2_projection_messages
         WHERE thread_id = ?
-        ORDER BY created_at ASC
-        LIMIT 300
+        ORDER BY created_at DESC
+        LIMIT 150
       `);
       return true;
     } catch {
@@ -140,7 +140,7 @@ export function createT3Store(t3UserDataDir = join(homedir(), '.t3', 'userdata')
     try {
       const row = threadStmt.get(rawId);
       if (!row) return null;
-      const msgRows = msgsStmt.all(rawId);
+      const msgRows = msgsStmt.all(rawId).reverse();
       const renders = listHtmlRenders(rawId);
       const timeline = [];
       for (const m of msgRows) {
