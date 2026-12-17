@@ -10,6 +10,7 @@ import { AppServer, RpcError } from './rpc.mjs';
 import { boundDelta, guessMime, toMobileItem, visibleItemTypes } from './presentation.mjs';
 import { createChatGptModule } from './chatgpt.mjs';
 import { createT3Store } from './t3_store.mjs';
+import { createEventBus } from './event_bus.mjs';
 import { buildContextHandoff } from './providers/handoff.mjs';
 import { createAntigravityProvider } from './providers/antigravity.mjs';
 
@@ -118,6 +119,32 @@ function extractToken(req) {
   } catch {
     return '';
   }
+}
+
+const eventBus = createEventBus({ codexHome, hostId, hostName, directPort });
+
+function emitConversationEvent(type, threadId, extra = {}) {
+  try {
+    const meta = latestThreads.get(threadId) || threadOverlayMeta.get(threadId) || freshThreads.get(threadId);
+    const cwd = extra.cwd || meta?.cwd || '';
+    const projectId = extra.projectId || meta?.projectId || null;
+    const proj = projectData.find((p) => p.id === projectId || (cwd && p.path === cwd));
+    const overlays = threadProviderOverlays.get(threadId) || [];
+    const recentItems = overlays
+      .filter((x) => x && (x.kind === 'user' || x.kind === 'assistant') && x.text)
+      .slice(-4)
+      .map((x) => ({ role: x.kind, text: String(x.text).slice(0, 1200) }));
+    eventBus.emit(type, {
+      threadId: threadId || '',
+      threadTitle: extra.threadTitle || meta?.title || '未命名会话',
+      projectId: projectId || proj?.id || null,
+      projectName: proj?.name || '',
+      cwd,
+      provider: extra.provider || threadLastProvider.get(threadId) || (String(threadId || '').startsWith('t3:') ? 't3' : 'codex'),
+      ...(recentItems.length ? { recentContext: recentItems } : {}),
+      ...extra,
+    });
+  } catch {}
 }
 
 // SQLite read-only connections to Codex Desktop databases
@@ -455,7 +482,20 @@ function publishCatalog() {
 }
 
 function getRow(threadId) {
-  const row = byId.get(threadId) ?? freshThreads.get(threadId);
+  const ov = threadOverlayMeta.get(threadId);
+  const row =
+    byId.get(threadId) ??
+    freshThreads.get(threadId) ??
+    (ov
+      ? {
+          id: threadId,
+          cwd: ov.cwd || '',
+          title: ov.title || '新会话',
+          preview: ov.preview || '',
+          created_at: ov.createdAt || 0,
+          updated_at: ov.updatedAt || 0,
+        }
+      : null);
   if (!row) throw new Error('本机没有找到该会话');
   return row;
 }
@@ -637,6 +677,18 @@ app.on('notification', (method, params) => {
       emitThreadEvent(threadId, { kind: 'item', item: errItem });
     }
     if (!started) {
+      if (turn?.error?.message) {
+        emitConversationEvent('turn.failed', threadId, {
+          turnId: turn?.id || '',
+          error: String(turn.error.message).trim(),
+          summary: String(turn.error.message).trim().slice(0, 240),
+        });
+      } else {
+        emitConversationEvent('turn.completed', threadId, {
+          turnId: turn?.id || '',
+          summary: '本轮对话已完成',
+        });
+      }
       setTimeout(() => {
         if (!activeTurns.has(threadId)) output.delete(threadId);
       }, 15_000).unref();
@@ -654,6 +706,31 @@ app.on('notification', (method, params) => {
     if (item) {
       bufferItem(threadId, item);
       emitThreadEvent(threadId, { kind: 'item', item });
+      if (method === 'item/completed') {
+        if (item.kind === 'user' && item.text) {
+          emitConversationEvent('user.message', threadId, {
+            itemId: item.id,
+            role: 'user',
+            text: item.text,
+            summary: item.text.slice(0, 200),
+            attachments: item.attachments || [],
+          });
+        } else if (item.kind === 'assistant' && item.text) {
+          emitConversationEvent('assistant.reply', threadId, {
+            itemId: item.id,
+            role: 'assistant',
+            text: item.text,
+            summary: item.text.slice(0, 240),
+          });
+        } else if (item.kind === 'tool' && Array.isArray(item.changes) && item.changes.length > 0) {
+          emitConversationEvent('file.changed', threadId, {
+            itemId: item.id,
+            title: item.title || '文件变更',
+            changes: item.changes.map((c) => ({ path: c.path, kind: c.kind, added: c.added, removed: c.removed })),
+            summary: `变更 ${item.changes.length} 个文件: ${item.changes.slice(0, 4).map((c) => c.path).join(', ')}`,
+          });
+        }
+      }
     }
     return;
   }
@@ -1152,6 +1229,13 @@ async function handleRequest(method, params, source, clientWs) {
       updated_at: nowSec,
     });
     try { publishCatalog(); } catch {}
+    emitConversationEvent('thread.created', forkedId, {
+      threadTitle: branchTitle,
+      cwd,
+      isBranch: true,
+      forkedFrom: threadId,
+      summary: `从「${baseTitle}」创建了新分支`,
+    });
     return {
       threadId: forkedId,
       title: branchTitle,
@@ -1402,6 +1486,20 @@ async function handleRequest(method, params, source, clientWs) {
       dataBase64: buf.toString('base64'),
     };
   }
+  if (method === 'events.config.get') {
+    return eventBus.getState();
+  }
+  if (method === 'events.config.set') {
+    return eventBus.saveConfig(params || {});
+  }
+  if (method === 'events.test') {
+    return eventBus.emitTest();
+  }
+  if (method === 'events.recent') {
+    const since = Number(params?.since || 0);
+    const limit = Number(params?.limit || 50);
+    return { events: eventBus.listRecent(since, limit) };
+  }
   if (method === 'quota.get') {
     const force = params?.force === true;
     const [codexQuota, agyUsage] = await Promise.all([
@@ -1570,6 +1668,15 @@ async function handleRequest(method, params, source, clientWs) {
     };
     overlays.push(userItem);
     emitThreadEvent(threadId, { kind: 'item', item: userItem });
+    emitConversationEvent('user.message', threadId, {
+      itemId: userItem.id,
+      role: 'user',
+      provider: 'antigravity',
+      model: params?.model ? String(params.model) : '',
+      reasoningEffort: params?.reasoningEffort ? String(params.reasoningEffort) : '',
+      text: userItem.text,
+      summary: userItem.text.slice(0, 200),
+    });
 
     const threadMeta = latestThreads.get(threadId);
     const nowSec = Math.floor(Date.now() / 1000);
@@ -1684,6 +1791,20 @@ async function handleRequest(method, params, source, clientWs) {
           scheduleCatalog();
           emitThreadEvent(threadId, { kind: 'item', item: { ...assistantItem } });
           emitThreadEvent(threadId, { kind: 'status', status: 'idle' });
+          emitConversationEvent('assistant.reply', threadId, {
+            itemId: assistantItem.id,
+            role: 'assistant',
+            provider: 'antigravity',
+            model: params?.model ? String(params.model) : '',
+            reasoningEffort: params?.reasoningEffort ? String(params.reasoningEffort) : '',
+            text: assistantItem.text,
+            summary: assistantItem.text.slice(0, 240),
+          });
+          emitConversationEvent('turn.completed', threadId, {
+            provider: 'antigravity',
+            model: params?.model ? String(params.model) : '',
+            summary: assistantItem.text.slice(0, 200) || 'Antigravity 回复完成',
+          });
         },
       })
       .catch((err) => {
@@ -1699,6 +1820,12 @@ async function handleRequest(method, params, source, clientWs) {
         scheduleCatalog();
         emitThreadEvent(threadId, { kind: 'item', item: { ...assistantItem } });
         emitThreadEvent(threadId, { kind: 'status', status: 'idle' });
+        emitConversationEvent('turn.failed', threadId, {
+          provider: 'antigravity',
+          model: params?.model ? String(params.model) : '',
+          error: String(err?.message || err),
+          summary: String(err?.message || err).slice(0, 200),
+        });
       });
 
     return { threadId, provider: 'antigravity', accepted: true };
@@ -1907,6 +2034,37 @@ refresh();refreshAccounts(false);setInterval(refresh,3000);
 </script></body></html>`;
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(html);
+    return;
+  }
+  if (url.pathname === '/api/events') {
+    const remote = req.socket?.remoteAddress || '';
+    const isLocal = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+    if (!isLocal && !safeEqual(extractToken(req), accessToken)) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Unauthorized' }));
+      return;
+    }
+    const since = Number(url.searchParams.get('since') || 0);
+    const limit = Number(url.searchParams.get('limit') || 50);
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({
+      ok: true,
+      hostId,
+      hostName,
+      events: eventBus.listRecent(since, limit),
+      state: eventBus.getState(),
+    }));
+    return;
+  }
+  if (url.pathname === '/api/events/stream') {
+    const remote = req.socket?.remoteAddress || '';
+    const isLocal = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+    if (!isLocal && !safeEqual(extractToken(req), accessToken)) {
+      res.writeHead(401, { 'Content-Type': 'text/plain' });
+      res.end('Unauthorized');
+      return;
+    }
+    eventBus.addSseClient(res);
     return;
   }
   if (url.pathname === '/t3-html') {

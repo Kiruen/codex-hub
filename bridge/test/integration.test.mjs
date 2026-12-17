@@ -454,3 +454,29 @@ test('WS RPC: providers.list exposes host defaultModel & snapshot includes T3 Co
     ws.close();
   }
 });
+
+test('WS RPC & HTTP: Event Bus config, test emission, JSONL write & /api/events poll', async (t) => {
+  const ctx = await getLiveContext(t);
+  if (!ctx) return;
+  const { ws } = await openWs(ctx.WebSocket, ctx.token);
+  try {
+    const state = await rpc(ws, 'ev-1', 'events.config.get');
+    assert.equal(state.error, undefined);
+    assert.equal(typeof state.result?.config?.enabled, 'boolean');
+    assert.ok(String(state.result?.jsonlPath || '').endsWith('hub-events.jsonl'));
+
+    const testRes = await rpc(ws, 'ev-2', 'events.test');
+    assert.equal(testRes.error, undefined);
+    assert.equal(testRes.result?.ok, true);
+    assert.equal(testRes.result?.event?.type, 'system.test');
+    assert.ok(existsSync(state.result.jsonlPath), 'hub-events.jsonl must be written on emit');
+
+    const httpResp = await fetch(`${state.result.pollUrl}?limit=10`);
+    assert.equal(httpResp.status, 200);
+    const data = await httpResp.json();
+    assert.equal(data.ok, true);
+    assert.ok(data.events.some((e) => e.id === testRes.result.event.id));
+  } finally {
+    ws.close();
+  }
+});

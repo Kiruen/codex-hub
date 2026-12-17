@@ -1611,6 +1611,22 @@ class CodexClient extends ChangeNotifier {
     return currentHostId;
   }
 
+  Future<Map<String, dynamic>> getEventsConfig(String hostId) async {
+    return request(hostId, 'events.config.get', {},
+        timeout: const Duration(seconds: 10));
+  }
+
+  Future<Map<String, dynamic>> setEventsConfig(
+      String hostId, Map<String, dynamic> patch) async {
+    return request(hostId, 'events.config.set', patch,
+        timeout: const Duration(seconds: 10));
+  }
+
+  Future<Map<String, dynamic>> sendTestEvent(String hostId) async {
+    return request(hostId, 'events.test', {},
+        timeout: const Duration(seconds: 12));
+  }
+
   Future<Map<String, dynamic>> forkThread(
     String hostId,
     String threadId, {

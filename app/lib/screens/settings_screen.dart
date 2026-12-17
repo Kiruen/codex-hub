@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/codex_models.dart';
 import '../services/codex_client.dart';
+import 'events_settings_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   final CodexClient client;
@@ -381,6 +382,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
               ),
               const SizedBox(height: 20),
+              _sectionTitle('事件总线与 CapClip / CapRecord 联动'),
+              _card(
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.sensors_rounded,
+                        color: Color(0xFFA78BFA), size: 21),
+                    title: const Text('事件产生、嗅探与 Webhook 管理',
+                        style: TextStyle(color: Colors.white, fontSize: 14.5)),
+                    subtitle: const Text(
+                        'AI 对话有实质性动静时自动产生完整上下文事件（JSONL / SSE / Webhook）',
+                        style: TextStyle(
+                            color: Color(0xFF71717A), fontSize: 12)),
+                    trailing: const Icon(Icons.chevron_right_rounded,
+                        color: Color(0xFF71717A)),
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => EventsSettingsScreen(client: c),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
               _sectionTitle('关于 Codex Hub'),
               _card(
                 children: [
@@ -397,7 +423,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const ListTile(
                     title: Text('版本',
                         style: TextStyle(color: Colors.white, fontSize: 14.5)),
-                    trailing: Text('Codex Hub v2.1.2',
+                    trailing: Text('Codex Hub v2.2.0',
                         style: TextStyle(
                             color: Color(0xFF8E8E93), fontSize: 12.5)),
                   ),
