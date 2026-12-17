@@ -393,6 +393,10 @@ export function createAntigravityProvider() {
     return Boolean(proc && !proc.killed);
   }
 
+  function hasConversation(threadId) {
+    return Boolean(threadConvMap.get(threadId));
+  }
+
   function resetConversation(threadId) {
     threadConvMap.delete(threadId);
   }
@@ -405,6 +409,7 @@ export function createAntigravityProvider() {
     sendTurn,
     interrupt,
     isRunning,
+    hasConversation,
     resetConversation,
     getUsage,
   };

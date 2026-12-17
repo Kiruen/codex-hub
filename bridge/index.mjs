@@ -1633,7 +1633,11 @@ async function handleRequest(method, params, source, clientWs) {
     threadProviderOverlays.set(threadId, overlays);
 
     let handoffContext = '';
-    if (method === 'thread.send' && prevProvider !== 'antigravity') {
+    const needsHandoff =
+      method === 'thread.send' &&
+      (prevProvider !== 'antigravity' ||
+        (!antigravity.hasConversation(threadId) && overlays.length > 0));
+    if (needsHandoff) {
       const snap = await snapshotThread(threadId).catch(() => ({ thread: { title: '', items: [] } }));
       const snapThread = snap.thread || snap;
       const combinedItems = [...(snapThread.items || []), ...overlays];
