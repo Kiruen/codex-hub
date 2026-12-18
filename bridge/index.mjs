@@ -2087,13 +2087,12 @@ async function handleRequest(method, params, source, clientWs) {
 const httpServer = createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
   if (url.pathname === '/api/apk' && req.method === 'GET') {
-    const reqToken = url.searchParams.get('token') || req.headers.authorization?.replace(/^Bearer\s+/i, '') || '';
-    if (!verifyToken(reqToken)) {
+    if (!safeEqual(extractToken(req), accessToken)) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Unauthorized' }));
       return;
     }
-    const apkPath = join(process.cwd(), '..', 'vibe-hub-release.apk');
+    const apkPath = join(import.meta.dirname, '..', 'vibe-hub-release.apk');
     if (!existsSync(apkPath)) {
       res.writeHead(404, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'APK not found' }));
