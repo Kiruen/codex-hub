@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { hostname, homedir } from 'node:os';
 import { basename, extname, join, relative } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -216,6 +216,48 @@ const recentMessages = new Map();
 const latestThreads = new Map();
 const freshThreads = new Map();
 const pendingPrompts = new Map(); // promptId -> { threadId, method, params, reply }
+const approvalsPath = join(codexHome, 'vibe-hub-command-approvals.json');
+let autoApproveThreads = new Set();
+if (existsSync(approvalsPath)) {
+  try {
+    const saved = JSON.parse(readFileSync(approvalsPath, 'utf8'));
+    if (Array.isArray(saved)) autoApproveThreads = new Set(saved);
+  } catch (error) {
+    console.warn('[approvals] could not load approval preferences:', error.message);
+  }
+}
+
+function setCommandAutoApproval(threadId, enabled) {
+  if (autoApproveThreads.has(threadId) === enabled) return;
+  const updated = new Set(autoApproveThreads);
+  if (enabled) updated.add(threadId);
+  else updated.delete(threadId);
+  const temporaryPath = `${approvalsPath}.${process.pid}.tmp`;
+  writeFileSync(temporaryPath, JSON.stringify([...updated]));
+  renameSync(temporaryPath, approvalsPath);
+  autoApproveThreads = updated;
+  emitThreadEvent(threadId, { kind: 'commandApproval', enabled });
+}
+
+function canAcceptCommand(method, params) {
+  const decisions = params?.availableDecisions;
+  return method === 'item/commandExecution/requestApproval' &&
+    (decisions == null || (Array.isArray(decisions) && decisions.includes('accept')));
+}
+
+function resolvePrompt(promptId, entry, result) {
+  pendingPrompts.delete(promptId);
+  entry.reply(result);
+  emitThreadEvent(entry.threadId, { kind: 'prompt.resolved', promptId });
+}
+
+function acceptPendingCommands(threadId) {
+  for (const [promptId, entry] of pendingPrompts) {
+    if (entry.threadId === threadId && canAcceptCommand(entry.method, entry.params)) {
+      resolvePrompt(promptId, entry, { decision: 'accept' });
+    }
+  }
+}
 const mobileAttachmentsDir = join(codexHome, 'attachments', 'mobile');
 const pageSize = 80;
 
@@ -712,6 +754,7 @@ async function snapshotThread(threadId) {
       projectId: resolveProjectId(row),
       pinned: pinnedThreadIds.has(threadId),
       status: row.archived ? 'archived' : isThreadActive(threadId) ? 'active' : 'idle',
+      autoApproveCommands: autoApproveThreads.has(threadId),
       ...(lastProv ? { provider: lastProv } : {}),
       ...(ovMeta?.model ? { model: ovMeta.model } : {}),
       ...(ovMeta?.reasoningEffort ? { reasoningEffort: ovMeta.reasoningEffort } : {}),
@@ -818,11 +861,18 @@ app.on('notification', (method, params) => {
   }
 
   if (method === 'item/started' || method === 'item/completed') {
-    const item = toMobileItem(
+    let item = toMobileItem(
       params.item,
       method === 'item/started' ? 'streaming' : undefined,
       allowMediaPath,
     );
+    if (params.item?.type === 'reasoning') {
+      if (method === 'item/started' && !item?.text.trim()) return;
+      if (method === 'item/completed' && !item) {
+        const previous = output.get(threadId)?.get(params.item.id);
+        if (previous?.text.trim()) item = { ...previous, status: 'completed' };
+      }
+    }
     if (item) {
       bufferItem(threadId, item);
       emitThreadEvent(threadId, { kind: 'item', item });
@@ -878,6 +928,10 @@ app.on('notification', (method, params) => {
 
 app.on('clientRequest', (record, reply) => {
   const threadId = record.params?.threadId || record.params?.thread_id || '';
+  if (autoApproveThreads.has(threadId) && canAcceptCommand(record.method, record.params)) {
+    reply({ decision: 'accept' });
+    return;
+  }
   const supported = [
     'item/tool/requestUserInput',
     'item/commandExecution/requestApproval',
@@ -995,6 +1049,8 @@ async function deliver(params, newThread, messageId) {
     if (!cwd) throw new Error('没有可用的项目路径');
     const response = await app.call('thread/start', { cwd, ephemeral: false });
     threadId = response.thread.id;
+    // Older clients omit this field and retain their previous approval behavior.
+    if (params.autoApproveCommands === true) setCommandAutoApproval(threadId, true);
     const rawTextForTitle = (params.text || '').trim();
     const myReqIdx = rawTextForTitle.lastIndexOf('## My request:');
     const cleanTitleBase = (
@@ -1396,13 +1452,26 @@ async function handleRequest(method, params, source, clientWs) {
     }
     return { threadId, rolledBack: true, numTurns, scope: 'codex' };
   }
+  if (method === 'thread.setCommandAutoApproval') {
+    getRow(threadId);
+    if (typeof params?.enabled !== 'boolean') throw new Error('缺少命令授权设置');
+    setCommandAutoApproval(threadId, params.enabled);
+    if (params.enabled) acceptPendingCommands(threadId);
+    return { enabled: params.enabled };
+  }
   if (method === 'thread.respondPrompt') {
     const promptId = String(params?.promptId || '');
     const entry = pendingPrompts.get(promptId);
     if (!entry) throw new Error('该交互请求已过期或已处理');
-    pendingPrompts.delete(promptId);
-    entry.reply(params.result ?? {});
-    emitThreadEvent(entry.threadId, { kind: 'prompt.resolved', promptId });
+    const { autoApproveCommands, ...result } = params.result ?? {};
+    if (autoApproveCommands === true) {
+      if (result.decision !== 'accept' || !canAcceptCommand(entry.method, entry.params)) {
+        throw new Error('此请求不支持自动批准命令');
+      }
+      setCommandAutoApproval(entry.threadId, true);
+    }
+    resolvePrompt(promptId, entry, result);
+    if (autoApproveCommands === true) acceptPendingCommands(entry.threadId);
     return { ok: true, promptId };
   }
   if (method === 'media.read') {

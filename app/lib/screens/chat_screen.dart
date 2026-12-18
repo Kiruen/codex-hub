@@ -106,6 +106,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   String? _error;
   bool _showScrollDown = false;
   String _selectedProvider = 'codex';
+  bool _autoApproveCommands = false;
+  bool _draftAutoApproveCommands = true;
+  bool _changingCommandApproval = false;
   String? _selectedModel; // null = host default
   String? _selectedEffort; // null = host default
   String? _quotedReplyText;
@@ -226,6 +229,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     setState(() {
       _title = snap.title;
       _status = snap.status;
+      _autoApproveCommands = snap.autoApproveCommands;
       if (_status == 'active') {
         _activeSince ??= DateTime.now();
       } else {
@@ -302,6 +306,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       setState(() {
         _title = snap.title;
         _status = snap.status;
+        _autoApproveCommands = snap.autoApproveCommands;
         if (_selectedModel == null &&
             _selectedEffort == null &&
             _selectedProvider == 'codex' &&
@@ -388,11 +393,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         provider: t['provider']?.toString(),
         model: t['model']?.toString(),
         reasoningEffort: t['reasoningEffort']?.toString(),
+        autoApproveCommands: t['autoApproveCommands'] == true,
         items: items,
         prompts: prompts,
         more: t['more'] == true,
         before: (t['before'] is num) ? (t['before'] as num).toInt() : null,
       ));
+      return;
+    }
+
+    if (kind == 'commandApproval') {
+      if (mounted) setState(() => _autoApproveCommands = event['enabled'] == true);
       return;
     }
 
@@ -794,6 +805,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 provider: _selectedProvider,
                 model: _selectedModel,
                 reasoningEffort: _selectedEffort,
+                autoApproveCommands: _draftAutoApproveCommands,
               );
         final newId = (res['threadId'] ?? '').toString();
         final targetHost = _isChatGptDraft ? _activeHostId : widget.thread.hostId;
@@ -801,14 +813,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           _threadId = newId;
           try {
             final snap = await widget.client.subscribeThread(targetHost, newId);
-            if (mounted && snap.items.isNotEmpty) {
-              setState(() {
-                _items
-                  ..clear()
-                  ..addAll(snap.items);
-                _status = snap.status;
-              });
-            }
+            if (mounted) _applyResyncSnapshot(snap);
           } catch (_) {}
         }
         if (mounted) {
@@ -907,10 +912,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       } else if (p.method == 'item/commandExecution/requestApproval' ||
           p.method == 'item/fileChange/requestApproval') {
         final cmd = p.params['command']?.toString() ?? '执行操作';
+        final decisions = p.params['availableDecisions'];
+        final canAccept = decisions == null ||
+            (decisions is List && decisions.contains('accept'));
         return QuickQuestionData(
           id: p.id,
           question: 'Codex 请求授权：$cmd',
-          options: const ['允许本次操作', '拒绝'],
+          options: [
+            if (canAccept) '允许本次操作',
+            if (canAccept && p.method == 'item/commandExecution/requestApproval')
+              '此对话自动批准命令',
+            '拒绝',
+          ],
           rpcPrompt: p,
         );
       }
@@ -975,8 +988,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           'answers': {qid: answer}
         };
       } else {
-        final allow = answer.contains('允许');
-        result = {'decision': allow ? 'accept' : 'decline'};
+        final autoApprove = answer == '此对话自动批准命令';
+        result = {
+          'decision': answer == '允许本次操作' || autoApprove ? 'accept' : 'decline',
+          if (autoApprove) 'autoApproveCommands': true,
+        };
       }
       try {
         await widget.client.respondPrompt(widget.thread.hostId, p.id, result);
@@ -984,10 +1000,32 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           setState(() => _prompts.removeWhere((e) => e.id == p.id));
         }
       } catch (e) {
-        if (mounted) setState(() => _error = '提交选择失败: $e');
+        if (mounted) {
+          setState(() {
+            _dismissedQuestionIds.remove(q.id);
+            _error = '提交选择失败: $e';
+          });
+        }
       }
     } else {
       await _send(answer);
+    }
+  }
+
+  Future<void> _setCommandAutoApproval(bool enabled) async {
+    if (_isDraft) {
+      setState(() => _draftAutoApproveCommands = enabled);
+      return;
+    }
+    setState(() => _changingCommandApproval = true);
+    try {
+      await widget.client.request(widget.thread.hostId,
+          'thread.setCommandAutoApproval', {'threadId': _threadId, 'enabled': enabled});
+      if (mounted) setState(() => _autoApproveCommands = enabled);
+    } catch (e) {
+      if (mounted) setState(() => _error = '更新命令授权失败: $e');
+    } finally {
+      if (mounted) setState(() => _changingCommandApproval = false);
     }
   }
 
@@ -1099,6 +1137,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               ChangedFilesSummaryPill(
                 files: changedFiles,
                 onTap: () => showChangedFilesSheet(context, changedFiles),
+              ),
+            if (!_isChatGptDraft && _chatGptConvId == null &&
+                !_threadId.startsWith('t3:') && _selectedProvider == 'codex')
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: FilterChip(
+                    label: const Text('自动批准命令'),
+                    selected: _isDraft ? _draftAutoApproveCommands : _autoApproveCommands,
+                    onSelected: _changingCommandApproval || _sending
+                        ? null
+                        : _setCommandAutoApproval,
+                  ),
+                ),
               ),
             _buildComposer(),
           ],
@@ -1471,7 +1524,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         child: CodexArcSpinner(size: 26, strokeWidth: 2.4),
       );
     }
-    if (_items.isEmpty) {
+    final latest = _items.lastOrNull;
+    final timeline = <ChatItem>[];
+    for (final item in _items) {
+      final thinking = identical(item, latest) && _status == 'active' && _prompts.isEmpty;
+      if (item.kind == 'reasoning' && !thinking) {
+        if (item.text.trim().isEmpty) continue;
+        timeline.add(item.isStreaming ? item.copyWith(status: 'completed') : item);
+      } else {
+        timeline.add(item);
+      }
+    }
+    if (timeline.isEmpty && !_hasMore) {
       return const Center(
         child: Text(
           '暂无消息，发一条消息继续会话',
@@ -1482,7 +1546,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     // Align(topCenter) + shrinkWrap: true + reverse: true:
     // Short threads stack naturally top-down like ChatGPT, while long threads still land at offset 0 (latest) in 0ms!
-    final total = _items.length + (_hasMore ? 1 : 0);
+    final total = timeline.length + (_hasMore ? 1 : 0);
     return Align(
       alignment: Alignment.topCenter,
       child: ListView.builder(
@@ -1515,7 +1579,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ),
           );
         }
-        final item = _items[_items.length - 1 - revIndex];
+        final item = timeline[timeline.length - 1 - revIndex];
         return _buildItem(item);
       },
       ),

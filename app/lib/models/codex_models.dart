@@ -392,6 +392,7 @@ class ChatItem {
 }
 
 class ThreadSnapshotData {
+  final bool autoApproveCommands;
   final String threadId;
   final String hostId;
   final String title;
@@ -407,6 +408,7 @@ class ThreadSnapshotData {
   final int? before;
 
   ThreadSnapshotData({
+    this.autoApproveCommands = false,
     required this.threadId,
     required this.hostId,
     required this.title,

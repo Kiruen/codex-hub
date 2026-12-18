@@ -1284,6 +1284,7 @@ class CodexClient extends ChangeNotifier {
         .toList();
     return ThreadSnapshotData(
       threadId: (t['id'] ?? threadId).toString(),
+      autoApproveCommands: t['autoApproveCommands'] == true,
       hostId: (t['hostId'] ?? hostId).toString(),
       title: (t['title'] ?? '未命名会话').toString(),
       cwd: (t['cwd'] ?? '').toString(),
@@ -1522,6 +1523,7 @@ class CodexClient extends ChangeNotifier {
     String? provider,
     String? model,
     String? reasoningEffort,
+    bool autoApproveCommands = true,
   }) async {
     final messageId =
         'm-${DateTime.now().microsecondsSinceEpoch}-${_reqSerial + 1}';
@@ -1529,6 +1531,7 @@ class CodexClient extends ChangeNotifier {
       hostId,
       'thread.start',
       {
+        'autoApproveCommands': autoApproveCommands,
         'cwd': cwd,
         'text': text,
         'messageId': messageId,
